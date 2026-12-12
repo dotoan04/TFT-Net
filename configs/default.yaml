@@ -1,0 +1,87 @@
+# TFT-Net v2 + Ensemble Surrogate Combat Model - default training configuration.
+# Target hardware: 4 GB VRAM GPU, 16 GB RAM.  Any key that is omitted falls back to
+# the Pydantic default in src/tft_rl/config.py.
+run_name: tft-net-v2
+device: auto            # auto | cpu | cuda
+seed: 42
+
+model:                  # ~1.0-1.3M parameters with the real set-17 vocabulary
+  d_model: 128
+  n_heads: 4
+  n_layers: 3
+  d_ff: 256
+  dropout: 0.1
+  id_token_dropout: 0.4
+  value_bins: 51
+  value_min: -6.0
+  value_max: 6.0
+  use_sys2: false
+
+surrogate:
+  n_models: 3
+  lambda_unc: 1.0
+  max_units: 12
+  batch_size: 64
+  stage1_steps: 1500
+  stage2_steps: 400
+  lr: 3.0e-4
+  encoder_lr_scale: 0.1
+  weight_decay: 1.0e-4
+  amp: true
+  anchor_mix: 0.2
+  n_anchor_lobbies: 2000
+  top_k_weights: [1.5, 1.3, 1.2, 1.1, 1.0, 0.8, 0.6]
+  checkpoint: data/checkpoints/surrogate.pt
+
+env:
+  n_players: 8
+  max_actions_per_prep: 20
+  n_envs: 8            # one worker process per lobby; 6-8 physical cores keep them fed
+  league_fraction: 0.0
+  bots: [hyper_roll, tempo, fast8]
+  reward_scale: 0.2
+  # dense shaping weights of the potential phi(s) (w_star_up, w_item_equip, w_interest,
+  # w_field_units): see EnvConfig / MicroTFTEnv._potential
+  seed: 0
+
+ppo:
+  total_updates: 2000
+  rollout_steps: 128
+  minibatch_size: 1024
+  ppo_epochs: 4
+  lr: 2.5e-4
+  lr_end: 2.5e-5
+  gamma_inter: 0.99
+  gamma_intra: 1.0
+  gae_lambda: 0.95
+  clip_coef: 0.2
+  vf_coef: 0.5
+  ent_coef_start: 0.03
+  ent_coef_end: 0.005
+  aux_combat_coef: 0.1
+  aux_place_coef: 0.1
+  max_grad_norm: 0.5
+  amp: true
+  cuda_graph: true
+  eval_every: 25
+  eval_games: 16
+  checkpoint_every: 5
+  checkpoint_dir: data/checkpoints/ppo
+  log_csv: data/checkpoints/ppo/train_log.csv
+
+crawl:
+  rate_per_second: 18
+  rate_per_two_minutes: 95
+  matches_per_player: 20
+  max_matches: 5000
+  tiers: [challenger, grandmaster, master]
+  game_version: null
+  db_path: data/raw/riot_matches.sqlite
+  jsonl_path: data/raw/riot_matches.jsonl
+
+data:
+  set_number: null       # null -> newest playable set on CommunityDragon
+  raw_cdragon: data/raw/cdragon_latest.json
+  processed_dir: data/processed
+  patch_file: null       # null -> newest data/processed/patch_set*.json
+  surrogate_file: null   # null -> surrogate.checkpoint

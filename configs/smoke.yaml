@@ -1,0 +1,62 @@
+# Tiny end-to-end configuration: runs in well under 2 minutes on CPU or GPU.
+# Used by tests/test_smoke_e2e.py and `python scripts/train_surrogate.py --config configs/smoke.yaml`.
+run_name: smoke
+device: auto
+seed: 0
+
+model:
+  d_model: 64
+  n_heads: 4
+  n_layers: 2
+  d_ff: 128
+  dropout: 0.0
+  id_token_dropout: 0.4
+  value_bins: 21
+  value_min: -6.0
+  value_max: 6.0
+  use_sys2: false
+
+surrogate:
+  n_models: 3
+  lambda_unc: 1.0
+  max_units: 12
+  batch_size: 8
+  stage1_steps: 6
+  stage2_steps: 2
+  lr: 1.0e-3
+  encoder_lr_scale: 0.1
+  amp: false
+  anchor_mix: 0.2
+  checkpoint: data/checkpoints/smoke/surrogate.pt
+
+env:
+  n_envs: 2
+  max_actions_per_prep: 8
+  league_fraction: 0.0
+  reward_scale: 0.2
+  seed: 0
+
+ppo:
+  total_updates: 2
+  rollout_steps: 16
+  minibatch_size: 16
+  ppo_epochs: 2
+  lr: 3.0e-4
+  lr_end: 3.0e-5
+  gamma_inter: 0.99
+  gamma_intra: 1.0
+  gae_lambda: 0.95
+  clip_coef: 0.2
+  vf_coef: 0.5
+  ent_coef_start: 0.02
+  ent_coef_end: 0.01
+  amp: false
+  cuda_graph: false
+  eval_every: 2
+  eval_games: 2
+  checkpoint_every: 1
+  checkpoint_dir: data/checkpoints/smoke/ppo
+  log_csv: data/checkpoints/smoke/ppo/train_log.csv
+
+data:
+  processed_dir: data/processed
