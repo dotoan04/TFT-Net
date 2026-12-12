@@ -32,13 +32,16 @@ def build_trainer(cfg: Config, device, surrogate: str | None = None, pretrained:
 
 
 def run(cfg: Config, device, total_updates: int | None = None, resume: bool = True,
-        surrogate: str | None = None, pretrained: bool = True) -> PPOTrainer:
-    trainer = build_trainer(cfg, device, surrogate, pretrained=pretrained)
+        surrogate: str | None = None, pretrained: bool = True, init_from: str | None = None) -> PPOTrainer:
+    trainer = build_trainer(cfg, device, surrogate, pretrained=pretrained and init_from is None)
     latest = Path(cfg.ppo.checkpoint_dir) / "latest.pt"
     if resume and latest.exists():
-        trainer.load(latest)
-    elif resume:
-        logging.info("No checkpoint at %s; starting from scratch", latest)
+        trainer.load(latest)            # a run in progress wins over --init-from
+    else:
+        if resume:
+            logging.info("No checkpoint at %s; starting a new run", latest)
+        if init_from:
+            trainer.init_weights(init_from)
     trainer.refresh_league()
     try:
         trainer.train(total_updates)
@@ -54,10 +57,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--surrogate", default=None, help="surrogate checkpoint (default: newest)")
     parser.add_argument("--no-resume", action="store_true")
     parser.add_argument("--no-pretrained", action="store_true", help="do not initialize from the surrogate")
+    parser.add_argument("--init-from", default=None,
+                        help="start a new run from these weights (e.g. data/checkpoints/bc/bc.pt)")
     args = parser.parse_args(argv)
     cfg = resolve(args)
     run(cfg, pick_device(cfg.device), args.total_updates, resume=not args.no_resume,
-        surrogate=args.surrogate, pretrained=not args.no_pretrained)
+        surrogate=args.surrogate, pretrained=not args.no_pretrained, init_from=args.init_from)
 
 
 if __name__ == "__main__":

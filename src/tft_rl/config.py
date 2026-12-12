@@ -125,6 +125,11 @@ class PPOConfig(_Base):
     curriculum_patience: int = Field(default=20, ge=0, description="updates between two difficulty changes")
     aux_combat_coef: float = 0.1
     aux_place_coef: float = 0.1
+    # KL(pi || pi_ref) penalty towards a frozen reference policy (e.g. the behavior-cloned
+    # warm start), annealed linearly from kl_coef_start to kl_coef_end over training
+    kl_ref: Optional[str] = Field(default=None, description="checkpoint of the reference policy")
+    kl_coef_start: float = Field(default=0.0, ge=0.0)
+    kl_coef_end: float = Field(default=0.0, ge=0.0)
     max_grad_norm: float = 0.5
     amp: bool = True
     cuda_graph: bool = Field(default=True, description="capture the rollout backbone in a CUDA graph")

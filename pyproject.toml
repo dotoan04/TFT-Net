@@ -26,6 +26,7 @@ tft-fetch-cdragon = "tft_rl.cli.fetch_cdragon:main"
 tft-crawl-riot = "tft_rl.cli.crawl_riot:main"
 tft-train-surrogate = "tft_rl.cli.train_surrogate:main"
 tft-train-ppo = "tft_rl.cli.train_ppo:main"
+tft-train-bc = "tft_rl.cli.train_bc:main"
 tft-eval-agent = "tft_rl.cli.eval_agent:main"
 
 [tool.setuptools.packages.find]

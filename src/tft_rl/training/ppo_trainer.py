@@ -18,7 +18,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from tft_rl.models.tft_net import NEG_INF, TFTNetV2, two_hot_encode
+from tft_rl.models.tft_net import NEG_INF, PolicyOutput, TFTNetV2, policy_kl, two_hot_encode
 
 from tft_rl.config import Config
 from tft_rl.data_pipeline.feature_extractor import OBS_DIM, unflatten_obs
@@ -50,10 +50,18 @@ class UpdateStats:
     eval_top4: float = float("nan")
     eval_win: float = float("nan")
     eval_greedy_placement: float = float("nan")   # only with ppo.eval_mode == "both"
+    kl_ref: float = 0.0          # KL(pi || reference policy), 0 without ppo.kl_ref
     bot_idle: float = 0.0        # curriculum: share of prep rounds the heuristic bots skip
 
     def as_row(self) -> dict[str, float]:
         return {k: float(v) for k, v in self.__dict__.items()}
+
+
+def _float_heads(out: PolicyOutput) -> PolicyOutput:
+    """fp32 copy of the per-head log-probabilities (they may be bf16 under autocast)."""
+    return PolicyOutput(*[None] * 11, type_logp_all=out.type_logp_all.float(),
+                        src_logp_all=out.src_logp_all.float(), dst_logp_all=out.dst_logp_all.float(),
+                        needs_src=out.needs_src, needs_dst=out.needs_dst)
 
 
 def _gumbel_argmax(logits: torch.Tensor) -> torch.Tensor:
@@ -206,6 +214,9 @@ class PPOTrainer:
         self.total_steps = 0
         self.best_placement = 9.0           # worse than any placement (1..8)
         self.best_eval_mode = self._selection_mode()
+        self.ref_model: Optional[TFTNetV2] = None
+        if cfg.ppo.kl_ref:
+            self.load_reference(cfg.ppo.kl_ref)
         # curriculum state: share of prep rounds the heuristic bots skip
         pc = cfg.ppo
         self.bot_idle = float(pc.curriculum_start) if pc.curriculum else float(cfg.env.bot_idle_prob)
@@ -323,6 +334,25 @@ class PPOTrainer:
         p = self.cfg.ppo
         final = p.lr_end / p.lr
         return final + (1.0 - final) * 0.5 * (1.0 + np.cos(np.pi * self._progress()))
+
+    def _kl_coef(self) -> float:
+        p = self.cfg.ppo
+        return p.kl_coef_start + (p.kl_coef_end - p.kl_coef_start) * self._progress()
+
+    def load_reference(self, path: str | Path) -> None:
+        """Frozen copy of a checkpoint's policy for the KL penalty (``ppo.kl_ref``)."""
+        payload = torch.load(Path(path), map_location=self.device, weights_only=False)
+        ref = TFTNetV2(self.cfg.model).to(self.device)
+        ref.load_state_dict(payload["model"])
+        ref.unit_encoder.id_token_dropout = 0.0
+        self.ref_model = ref.eval().requires_grad_(False)
+        self.log(f"KL reference policy loaded from {path}")
+
+    def init_weights(self, path: str | Path) -> None:
+        """Initialize the policy from a checkpoint's weights only (fresh optimizer and counters)."""
+        payload = torch.load(Path(path), map_location=self.device, weights_only=False)
+        self.model.load_state_dict(payload["model"])
+        self.log(f"Initialized weights from {path}")
 
     def _ent_coef(self) -> float:
         p = self.cfg.ppo
@@ -500,7 +530,9 @@ class PPOTrainer:
             "src_mask": buffer.src_mask.reshape(t_n, 35), "dst_mask": buffer.dst_mask.reshape(t_n, 49),
             "combat": buffer.combat_label.reshape(-1), "place": buffer.place_label.reshape(-1),
         }
-        stats = dict(pg_loss=0.0, v_loss=0.0, entropy=0.0, aux_combat=0.0, aux_place=0.0, clipfrac=0.0)
+        stats = dict(pg_loss=0.0, v_loss=0.0, entropy=0.0, aux_combat=0.0, aux_place=0.0, clipfrac=0.0,
+                     kl_ref=0.0)
+        kl_coef = self._kl_coef()
         n_mb = 0
         for _ in range(p.ppo_epochs):
             perm = np.random.permutation(t_n)
@@ -545,6 +577,14 @@ class PPOTrainer:
                         loss = loss + p.aux_place_coef * aux_p
                     else:
                         aux_p = torch.zeros((), device=self.device)
+                    if self.ref_model is not None:
+                        with torch.no_grad():
+                            ref = self.ref_model.evaluate(obs, hidden, is_new, a[:, 0], a[:, 1], a[:, 2], tm, sm, dm)
+                        kl = policy_kl(_float_heads(out), _float_heads(ref)).mean()
+                        if kl_coef > 0.0:
+                            loss = loss + kl_coef * kl
+                    else:
+                        kl = torch.zeros((), device=self.device)
                 self.optimizer.zero_grad(set_to_none=True)
                 loss.backward()
                 # The critic / backbone gradient is much larger than the policy-head gradient;
@@ -556,7 +596,7 @@ class PPOTrainer:
                 with torch.no_grad():
                     clipfrac = ((ratio - 1.0).abs() > p.clip_coef).float().mean()
                 for k, v in (("pg_loss", pg), ("v_loss", v_loss), ("entropy", ent), ("aux_combat", aux_c),
-                             ("aux_place", aux_p), ("clipfrac", clipfrac)):
+                             ("aux_place", aux_p), ("clipfrac", clipfrac), ("kl_ref", kl)):
                     stats[k] += float(v.detach())
                 n_mb += 1
         return {k: v / max(n_mb, 1) for k, v in stats.items()}
@@ -599,7 +639,7 @@ class PPOTrainer:
             self.log(
                 f"update {stats.update}/{total_updates} steps={stats.step} ret={stats.mean_reward:.2f} "
                 f"place={stats.avg_placement:.2f} top4={stats.top4_rate:.0%} ep={stats.episodes} "
-                f"pg={stats.pg_loss:.4f} v={stats.v_loss:.3f} ent={stats.entropy:.3f} "
+                f"pg={stats.pg_loss:.4f} v={stats.v_loss:.3f} ent={stats.entropy:.3f} kl_ref={stats.kl_ref:.3f} "
                 f"aux=({stats.aux_combat:.3f},{stats.aux_place:.3f}) clip={stats.clipfrac:.2f} "
                 f"eval_place={stats.eval_placement:.2f} ({self._selection_mode()}) idle={stats.bot_idle:.2f} "
                 f"lr={stats.lr:.2e} sps={stats.sps:.0f}"

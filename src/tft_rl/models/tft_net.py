@@ -61,6 +61,28 @@ class PolicyOutput:
     aux_combat: torch.Tensor       # [B]
     aux_place: torch.Tensor        # [B, 8]
     hidden: torch.Tensor           # [B, d]
+    # full masked log-probabilities of each head (for KL terms); src/dst are conditioned on
+    # the evaluated a_type / src
+    type_logp_all: Optional[torch.Tensor] = None   # [B, 13]
+    src_logp_all: Optional[torch.Tensor] = None    # [B, 35]
+    dst_logp_all: Optional[torch.Tensor] = None    # [B, 49]
+    needs_src: Optional[torch.Tensor] = None       # [B] bool
+    needs_dst: Optional[torch.Tensor] = None       # [B] bool
+
+
+def policy_kl(p: PolicyOutput, q: PolicyOutput) -> torch.Tensor:
+    """``KL(p || q)`` ``[B]`` of the autoregressive policy along the evaluated action:
+    KL of the type head plus, where the action uses them, the KL of the src / dst heads
+    conditioned on the same type / src.  Both outputs must come from ``evaluate`` on the
+    same inputs and actions."""
+    def head(lp: torch.Tensor, lq: torch.Tensor) -> torch.Tensor:
+        # masked entries carry log-prob ~ -1e9 in both: exp(lp) == 0 there, so they add 0
+        return (lp.exp() * (lp - lq)).sum(-1)
+
+    kl = head(p.type_logp_all, q.type_logp_all)
+    kl = kl + torch.where(p.needs_src, head(p.src_logp_all, q.src_logp_all), torch.zeros_like(kl))
+    kl = kl + torch.where(p.needs_dst, head(p.dst_logp_all, q.dst_logp_all), torch.zeros_like(kl))
+    return kl
 
 
 class TFTNetV2(nn.Module):
@@ -181,16 +203,20 @@ class TFTNetV2(nn.Module):
         The GRU state is replaced only where ``is_new_round`` is True; inside a planning
         phase the hidden state is carried over unchanged between actions.
         """
-        cond = self.context(obs["portal"], obs["aug_vec"], obs["aug_mask"])
-        seq = self.encode_tokens(obs, g_sys2)
-        for layer in self.layers:
-            seq = layer(seq, cond)
-        seq = self.final_norm(seq)
+        seq = self.trunk(obs, g_sys2)
         z_global = seq[:, 0]
         h_new = self.gru(z_global, hidden)
         flag = (is_new_round > 0.5).to(h_new.dtype).unsqueeze(-1)
         hidden = torch.where(flag > 0.5, h_new, hidden)
         return hidden + z_global, hidden, seq
+
+    def trunk(self, obs: dict[str, torch.Tensor], g_sys2: Optional[torch.Tensor] = None) -> torch.Tensor:
+        """Transformer token sequence ``[B, 46, d]`` before the GRU (``seq[:, 0]`` feeds it)."""
+        cond = self.context(obs["portal"], obs["aug_vec"], obs["aug_mask"])
+        seq = self.encode_tokens(obs, g_sys2)
+        for layer in self.layers:
+            seq = layer(seq, cond)
+        return self.final_norm(seq)
 
     # -- heads --------------------------------------------------------------------------------
     def src_logits(self, feat: torch.Tensor, seq: torch.Tensor, a_type: torch.Tensor) -> torch.Tensor:
@@ -324,6 +350,7 @@ class TFTNetV2(nn.Module):
             type_logp, src_logp, dst_logp, entropy, logp, type_logits,
             self.value_from_logits(value_logits), value_logits,
             self.aux_combat_head(feat).squeeze(-1), self.aux_place_head(feat), hidden,
+            type_logp_all, src_logp_all, dst_logp_all, needs_src, needs_dst,
         )
 
     @torch.no_grad()
