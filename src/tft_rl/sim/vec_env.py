@@ -106,13 +106,14 @@ class LeagueSeatPolicy:
 
         with torch.no_grad():
             obs = {k: torch.from_numpy(np.asarray(v, dtype=np.float32))[None] for k, v in unflatten_obs(obs_flat).items()}
+            # TODO: the hidden state is reset at every call, unlike the learner's recurrent rollout
             h = torch.zeros(1, self.model.d)
             tm = torch.from_numpy(masks["type_mask"])[None]
             sm = torch.from_numpy(masks["src_mask"])[None]
             dm = torch.from_numpy(masks["dst_mask"])[None]
             a_t, a_s, a_d, *_ = self.model.act(
-                obs, h, torch.ones(1), tm, sm, dm, deterministic=True
-            )
+                obs, h, torch.ones(1), tm, sm, dm, deterministic=False
+            )  # sampled like the learner: greedy play collapses onto MOVE spam
         return int(a_t[0]), int(a_s[0]), int(a_d[0])
 
 

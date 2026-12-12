@@ -49,6 +49,7 @@ class UpdateStats:
     eval_placement: float = float("nan")
     eval_top4: float = float("nan")
     eval_win: float = float("nan")
+    eval_greedy_placement: float = float("nan")   # only with ppo.eval_mode == "both"
     bot_idle: float = 0.0        # curriculum: share of prep rounds the heuristic bots skip
 
     def as_row(self) -> dict[str, float]:
@@ -204,6 +205,7 @@ class PPOTrainer:
         self.update_idx = 0
         self.total_steps = 0
         self.best_placement = 9.0           # worse than any placement (1..8)
+        self.best_eval_mode = self._selection_mode()
         # curriculum state: share of prep rounds the heuristic bots skip
         pc = cfg.ppo
         self.bot_idle = float(pc.curriculum_start) if pc.curriculum else float(cfg.env.bot_idle_prob)
@@ -245,6 +247,7 @@ class PPOTrainer:
             "update": self.update_idx,
             "total_steps": self.total_steps,
             "best_placement": self.best_placement,
+            "best_eval_mode": self.best_eval_mode,
             "bot_idle": self.bot_idle,
             "config": self.cfg.model_dump(),
             "rng": {
@@ -265,6 +268,11 @@ class PPOTrainer:
         self.update_idx = int(payload["update"])
         self.total_steps = int(payload["total_steps"])
         self.best_placement = float(payload.get("best_placement", 9.0))
+        # checkpoints written before eval_mode existed were selected on greedy play
+        if payload.get("best_eval_mode", "greedy") != self._selection_mode():
+            self.log(f"best_placement {self.best_placement:.2f} was measured with "
+                     f"{payload.get('best_eval_mode', 'greedy')} play: reset for {self._selection_mode()}")
+            self.best_placement = 9.0
         if self.cfg.ppo.curriculum and "bot_idle" in payload:
             self.bot_idle = float(payload["bot_idle"])
             self.pool.set_idle(self.bot_idle)
@@ -580,6 +588,8 @@ class PPOTrainer:
                 result = self.evaluate(p.eval_games)
                 stats.eval_placement, stats.eval_top4, stats.eval_win = (
                     result.avg_placement, result.top4_rate, result.win_rate)
+                if p.eval_mode == "both":
+                    stats.eval_greedy_placement = self.evaluate(p.eval_games, greedy=True).avg_placement
                 if result.avg_placement < self.best_placement:
                     self.best_placement = result.avg_placement
                     self.save(ckpt_dir, "best.pt")
@@ -591,17 +601,24 @@ class PPOTrainer:
                 f"place={stats.avg_placement:.2f} top4={stats.top4_rate:.0%} ep={stats.episodes} "
                 f"pg={stats.pg_loss:.4f} v={stats.v_loss:.3f} ent={stats.entropy:.3f} "
                 f"aux=({stats.aux_combat:.3f},{stats.aux_place:.3f}) clip={stats.clipfrac:.2f} "
-                f"eval_place={stats.eval_placement:.2f} idle={stats.bot_idle:.2f} "
+                f"eval_place={stats.eval_placement:.2f} ({self._selection_mode()}) idle={stats.bot_idle:.2f} "
                 f"lr={stats.lr:.2e} sps={stats.sps:.0f}"
             )
             if on_update is not None:
                 on_update(stats)
         self.save(ckpt_dir, "latest.pt")
 
-    def evaluate(self, n_games: Optional[int] = None) -> EvalResult:
+    def _selection_mode(self) -> str:
+        """Play mode of the benchmark that selects best.pt."""
+        return "greedy" if self.cfg.ppo.eval_mode == "greedy" else "sampled"
+
+    def evaluate(self, n_games: Optional[int] = None, greedy: Optional[bool] = None) -> EvalResult:
+        """Benchmark against full-strength bots; by default in the best.pt selection mode."""
+        if greedy is None:
+            greedy = self._selection_mode() == "greedy"
         return evaluate_agent(
             self.model, self.cfg, self.patch_path, self.surrogate_path, n_games or self.cfg.ppo.eval_games,
-            self.device, deterministic=True,
+            self.device, deterministic=greedy,
         )
 
     def league_policy(self) -> LeagueSeatPolicy:

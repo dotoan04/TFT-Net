@@ -17,7 +17,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--checkpoint", default=None, help="default: <checkpoint_dir>/best.pt, then latest.pt")
     parser.add_argument("--games", type=int, default=16)
     parser.add_argument("--surrogate", default=None)
-    parser.add_argument("--stochastic", action="store_true", help="sample actions instead of argmax")
+    parser.add_argument("--greedy", action="store_true",
+                        help="argmax of every head (diagnostic; the default samples like training)")
+    parser.add_argument("--stochastic", action="store_true", help="deprecated: sampling is the default")
     parser.add_argument("--json", default=None, help="optional path to write the metrics as JSON")
     args = parser.parse_args(argv)
     cfg = resolve(args)
@@ -34,7 +36,7 @@ def main(argv: list[str] | None = None) -> None:
         trainer.load(ckpt)
     result = evaluate_agent(
         trainer.model, cfg, ensure_patch_path(cfg), trainer.surrogate_path, args.games, device,
-        deterministic=not args.stochastic,
+        deterministic=args.greedy,
     )
     logging.info("Result: %s", result)
     if args.json:

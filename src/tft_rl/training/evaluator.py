@@ -46,7 +46,7 @@ class EvalResult:
 
 
 @torch.no_grad()
-def model_act_fn(model: TFTNetV2, device: torch.device, deterministic: bool = True,
+def model_act_fn(model: TFTNetV2, device: torch.device, deterministic: bool = False,
                  amp: bool = False) -> ActFn:
     def act(obs: np.ndarray, masks: dict[str, np.ndarray], hidden: torch.Tensor,
             is_new: np.ndarray) -> tuple[np.ndarray, torch.Tensor]:
@@ -107,10 +107,14 @@ def evaluate_policy(act_fn: ActFn, pool: EnvPool, n_games: int, d_model: int,
 
 def evaluate_agent(
     model: TFTNetV2, config: Config, patch_path: str, surrogate_path: Optional[str], n_games: int,
-    device: torch.device | str = "cpu", deterministic: bool = True, seed: int = 987_654,
+    device: torch.device | str = "cpu", deterministic: bool = False, seed: int = 987_654,
     league_state: Optional[dict] = None,
 ) -> EvalResult:
-    """Benchmark a checkpoint against the heuristic bots (no league seats)."""
+    """Benchmark a checkpoint against the heuristic bots (no league seats).
+
+    Actions are sampled by default: that is the policy PPO trains.  ``deterministic=True``
+    (argmax of every head) is a diagnostic only, it can collapse onto one action type.
+    """
     device = torch.device(device)
     was_training = model.training
     model.eval()
@@ -145,6 +149,19 @@ def append_csv(path: str | Path, row: dict[str, float]) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     new = not path.exists()
+    if not new:
+        with path.open(newline="", encoding="utf-8") as fh:
+            reader = csv.DictReader(fh)
+            old_fields = reader.fieldnames or []
+            if old_fields != list(row.keys()):
+                # columns changed (e.g. resuming an older run): rewrite with the union of columns
+                old_rows = list(reader)
+                fields = list(row.keys()) + [f for f in old_fields if f not in row]
+                with path.open("w", newline="", encoding="utf-8") as out:
+                    writer = csv.DictWriter(out, fieldnames=fields, restval="")
+                    writer.writeheader()
+                    writer.writerows(old_rows)
+                row = {f: row.get(f, "") for f in fields}
     with path.open("a", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=list(row.keys()))
         if new:

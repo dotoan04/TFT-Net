@@ -82,6 +82,7 @@ ppo:
   cuda_graph: true
   eval_every: 25
   eval_games: 16
+  eval_mode: sampled      # sampled | greedy | both (greedy hides progress: see PPOConfig.eval_mode)
   checkpoint_every: 5
   checkpoint_dir: data/checkpoints/ppo
   log_csv: data/checkpoints/ppo/train_log.csv

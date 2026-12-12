@@ -130,6 +130,11 @@ class PPOConfig(_Base):
     cuda_graph: bool = Field(default=True, description="capture the rollout backbone in a CUDA graph")
     eval_every: int = 20
     eval_games: int = 8
+    # How the periodic benchmark picks actions.  "sampled" plays the policy that is actually
+    # trained; "greedy" (argmax per head) can collapse onto one action type and hide progress.
+    # "both" logs the greedy score too.  best.pt is always selected on the sampled score
+    # unless eval_mode is "greedy".
+    eval_mode: Literal["sampled", "greedy", "both"] = "sampled"
     checkpoint_every: int = 20
     checkpoint_dir: str = "data/checkpoints/ppo"
     log_csv: str = "data/checkpoints/ppo/train_log.csv"
