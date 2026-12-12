@@ -69,13 +69,24 @@ class EnvConfig(_Base):
     reward_scale: float = 0.2
     w_combat_win: float = 1.0
     w_hp_loss: float = 0.05
+    bot_idle_prob: float = Field(
+        default=0.0, ge=0.0, le=1.0,
+        description="probability that a heuristic bot skips a prep round (curriculum difficulty knob)",
+    )
     # Weights of the potential-based dense shaping phi(s) (see MicroTFTEnv._potential):
-    w_star_up: float = 0.5       # stars of board units / (3 x level)
+    w_field_units: float = 0.3   # copy-equivalents on the board / level
+    w_star_up: float = 0.5       # extra value of merged units on the board / level
     w_item_equip: float = 0.3    # items on board units / (3 x level)
-    w_interest: float = 0.2      # interest tier / 5
-    w_field_units: float = Field(
-        default=0.3, ge=0.0,
-        description="board_count / level (0 disables)",
+    w_level: float = Field(default=0.3, ge=0.0, description="level - 1, divided by 9 with the other terms")
+    w_interest: float = 0.05     # interest tier / 5 (kept small: gold is not board strength)
+    w_pairs: float = Field(
+        default=0.0, ge=0.0,
+        description="pairs held (two copies of one champion and star, board or bench) / 9",
+    )
+    w_strength: float = Field(
+        default=0.0, ge=0.0,
+        description="surrogate solo score of the board: 0 = empty board, 1 = nine 2-star units "
+                    "(needs a surrogate; 0 disables)",
     )
     w_uncertainty: float = 0.5
     seed: int = 0
@@ -95,6 +106,23 @@ class PPOConfig(_Base):
     vf_coef: float = 0.5
     ent_coef_start: float = 0.03
     ent_coef_end: float = 0.005
+    # The exploration bonus of an autoregressive head is its entropy divided by the log of the
+    # number of valid options, so an action type is not rewarded for having more sub-choices.
+    entropy_normalized: bool = True
+    ent_pointer_weight: float = Field(default=0.25, ge=0.0)
+    # Reverse curriculum: heuristic bots skip prep rounds with probability ``bot_idle``; the
+    # share is lowered when the learner wins its lobbies and raised again when it loses.
+    curriculum: bool = False
+    curriculum_start: float = Field(default=1.0, ge=0.0, le=1.0)
+    curriculum_end: float = Field(default=0.0, ge=0.0, le=1.0)
+    curriculum_step: float = Field(default=0.1, gt=0.0, le=1.0)
+    curriculum_back: float = Field(default=0.05, ge=0.0, le=1.0)
+    curriculum_promote: float = Field(default=2.5, description="lower idle when adjusted placement <= this")
+    curriculum_demote: float = Field(default=4.5, description="raise idle when adjusted placement >= this")
+    curriculum_window: int = Field(default=30, ge=1, description="finished episodes averaged")
+    curriculum_min_episodes: int = Field(default=12, ge=1)
+    curriculum_check_every: int = Field(default=5, ge=1)
+    curriculum_patience: int = Field(default=20, ge=0, description="updates between two difficulty changes")
     aux_combat_coef: float = 0.1
     aux_place_coef: float = 0.1
     max_grad_norm: float = 0.5

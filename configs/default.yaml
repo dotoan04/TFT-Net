@@ -40,8 +40,10 @@ env:
   league_fraction: 0.0
   bots: [hyper_roll, tempo, fast8]
   reward_scale: 0.2
-  # dense shaping weights of the potential phi(s) (w_star_up, w_item_equip, w_interest,
-  # w_field_units): see EnvConfig / MicroTFTEnv._potential
+  # dense shaping weights of the potential phi(s) (w_field_units, w_star_up, w_item_equip,
+  # w_level, w_interest, w_pairs, w_strength): see EnvConfig / MicroTFTEnv._potential
+  w_pairs: 0.45            # two copies of one champion held (board or bench) / 9; 0 disables
+  w_strength: 0.3          # surrogate solo score of the board (0 = empty, 1 = nine 2-star units); 0 disables
   seed: 0
 
 ppo:
@@ -58,6 +60,21 @@ ppo:
   vf_coef: 0.5
   ent_coef_start: 0.03
   ent_coef_end: 0.005
+  entropy_normalized: true     # exploration bonus per head divided by ln(valid options)
+  ent_pointer_weight: 0.25
+  # reverse curriculum: heuristic bots skip prep rounds (idle 100% -> 0%); the share is
+  # lowered when the learner's adjusted placement <= promote and raised when >= demote
+  curriculum: true
+  curriculum_start: 1.0
+  curriculum_end: 0.0
+  curriculum_step: 0.1
+  curriculum_back: 0.05
+  curriculum_promote: 2.5
+  curriculum_demote: 4.5
+  curriculum_window: 30
+  curriculum_min_episodes: 12
+  curriculum_check_every: 5
+  curriculum_patience: 20
   aux_combat_coef: 0.1
   aux_place_coef: 0.1
   max_grad_norm: 0.5

@@ -114,7 +114,8 @@ def evaluate_agent(
     device = torch.device(device)
     was_training = model.training
     model.eval()
-    env_cfg = config.env.model_copy(update={"league_fraction": 0.0, "n_envs": min(n_games, 8)})
+    # the benchmark is always the full-strength lobby: no league seats, no idle bots
+    env_cfg = config.env.model_copy(update={"league_fraction": 0.0, "n_envs": min(n_games, 8), "bot_idle_prob": 0.0})
     eval_cfg = config.model_copy(update={"env": env_cfg})
     fns = build_env_fns(eval_cfg, patch_path, surrogate_path, seed, n_envs=env_cfg.n_envs)
     if league_state is not None:

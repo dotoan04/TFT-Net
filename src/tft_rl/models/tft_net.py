@@ -124,6 +124,13 @@ class TFTNetV2(nn.Module):
             for layer in self.layers:  # keep FiLM generators at zero after init
                 nn.init.zeros_(layer.film_gen.weight)
                 nn.init.zeros_(layer.film_gen.bias)
+            # Near-uniform initial policy.  The gain sqrt(2) used for the hidden layers leaves
+            # the action-type logits with std ~0.7, i.e. a randomly "favourite" action from the
+            # first step on; pointer logits are dot products and scale with gain ** 2.
+            nn.init.orthogonal_(self.head_type.net[-1].weight, gain=0.01)
+            for proj in (self.src_query.net[-1], self.dst_query.net[-1], self.key_owned, self.key_shop,
+                         self.key_item, self.key_owned_dst):
+                nn.init.orthogonal_(proj.weight, gain=0.3)
 
     # -- context / tokens ---------------------------------------------------------------------
     def context(self, portal: torch.Tensor, aug_vec: torch.Tensor, aug_mask: torch.Tensor) -> torch.Tensor:
@@ -264,32 +271,53 @@ class TFTNetV2(nn.Module):
         probs = value_logits.softmax(-1).to(self.bin_centers().dtype)
         return symexp((probs * self.bin_centers()).sum(-1)).float()
 
+    @staticmethod
+    def _head_entropy(logp_all: torch.Tensor, mask: torch.Tensor, normalize: bool) -> torch.Tensor:
+        """Entropy ``[B]`` of one masked head; with ``normalize`` divided by ln(valid options).
+
+        The normalised value lies in ``[0, 1]`` whatever the number of options, so the
+        exploration bonus of an action type does not grow with its number of sub-choices.
+        """
+        ent = -(logp_all.exp() * logp_all.masked_fill(~mask.bool(), 0.0)).sum(-1)
+        if normalize:
+            ent = ent / mask.bool().sum(-1).clamp(min=2).log()
+        return ent
+
     def evaluate(
         self, obs: dict[str, torch.Tensor], hidden: torch.Tensor, is_new_round: torch.Tensor,
         a_type: torch.Tensor, src: torch.Tensor, dst: torch.Tensor,
         type_mask: torch.Tensor, src_mask: torch.Tensor, dst_mask: torch.Tensor,
+        norm_entropy: bool = False, pointer_weight: float = 1.0,
     ) -> PolicyOutput:
+        """``entropy`` is the PPO exploration bonus of the sampled action:
+
+        ``H(type) [+ H(src) + H(dst)]`` over the heads the action uses, or with
+        ``norm_entropy`` each head divided by ln(valid options) and the pointer heads
+        weighted by ``pointer_weight``.
+        """
         feat, hidden, seq = self.backbone(obs, hidden, is_new_round)
         b = feat.shape[0]
         rows = torch.arange(b, device=feat.device)
         type_logits = self.head_type(feat).masked_fill(~type_mask.bool(), NEG_INF)
         type_logp_all = F.log_softmax(type_logits, -1)
         type_logp = type_logp_all[rows, a_type]
-        type_ent = -(type_logp_all.exp() * type_logp_all).sum(-1)
+        type_ent = self._head_entropy(type_logp_all, type_mask, norm_entropy)
         src_logits = self.src_logits(feat, seq, a_type)
         src_logp_all = F.log_softmax(src_logits.masked_fill(~src_mask.bool(), NEG_INF), -1)
         src_logp = src_logp_all[rows, src]
-        src_ent = -(src_logp_all.exp() * src_logp_all.masked_fill(~src_mask.bool(), 0.0)).sum(-1)
+        src_ent = self._head_entropy(src_logp_all, src_mask, norm_entropy)
         dst_logits = self.dst_logits(feat, seq, a_type, src)
         dst_logp_all = F.log_softmax(dst_logits.masked_fill(~dst_mask.bool(), NEG_INF), -1)
         dst_logp = dst_logp_all[rows, dst]
-        dst_ent = -(dst_logp_all.exp() * dst_logp_all.masked_fill(~dst_mask.bool(), 0.0)).sum(-1)
+        dst_ent = self._head_entropy(dst_logp_all, dst_mask, norm_entropy)
         needs_src = (a_type == ACT_BUY) | (a_type == ACT_SELL) | (a_type == ACT_MOVE) | (a_type == ACT_EQUIP)
         needs_dst = (a_type == ACT_MOVE) | (a_type == ACT_EQUIP)
         src_logp = torch.where(needs_src, src_logp, torch.zeros_like(src_logp))
         dst_logp = torch.where(needs_dst, dst_logp, torch.zeros_like(dst_logp))
-        entropy = type_ent + torch.where(needs_src, src_ent, torch.zeros_like(src_ent)) \
+        entropy = type_ent + pointer_weight * (
+            torch.where(needs_src, src_ent, torch.zeros_like(src_ent))
             + torch.where(needs_dst, dst_ent, torch.zeros_like(dst_ent))
+        )
         value_logits = self.value_head(feat)
         logp = type_logp + src_logp + dst_logp
         return PolicyOutput(

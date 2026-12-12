@@ -122,6 +122,8 @@ class MicroTFTEnv:
         self.passed: list[bool] = []
         self.done = False
         self.pairing: dict[int, int] = {}
+        self.bot_idle_prob = float(cfg.bot_idle_prob)  # curriculum: share of prep rounds a bot skips
+        self._idle_bots: set[int] = set()
         self._opp_cache: dict[int, np.ndarray] = {}
         self.reset(seed)
 
@@ -151,6 +153,7 @@ class MicroTFTEnv:
         self.stage, self.round_in_stage = 1, 0
         self.done = False
         self.passed = [False] * self.n_players
+        self._strength_cache: dict[int, tuple[tuple, float]] = {}
         self._start_round()
         return self.obs_flat(self.agent_id), {"is_new_round": True, "stage": self.stage}
 
@@ -210,6 +213,8 @@ class MicroTFTEnv:
         self._assign_pairings()
         self.prep_steps = 0
         self.passed = [not p.alive for p in self.players]
+        # decided once per round so an idle bot keeps whatever board it already has
+        self._idle_bots = {pid for pid in self.bots if self.rng.random() < self.bot_idle_prob}
         self._opp_cache = {}
 
     def _assign_pairings(self) -> None:
@@ -448,10 +453,11 @@ class MicroTFTEnv:
         events = self.apply_action(agent, action)
         # dense shaping is potential-based: F = reward_scale * (phi(s') - phi(s))
         reward = cfg.reward_scale * (self._potential(agent) - potential_before)
-        if not any(o >= 0 for o in agent.aug_options):
-            self.prep_steps += 1
-            if int(action[0]) == ACT_PASS:
-                self.passed[self.agent_id] = True
+        # Every agent decision counts towards the prep cap, so a policy that keeps proposing
+        # illegal actions (e.g. PASS while an augment is pending) cannot stall the game.
+        self.prep_steps += 1
+        if not any(o >= 0 for o in agent.aug_options) and int(action[0]) == ACT_PASS:
+            self.passed[self.agent_id] = True
         for pid in range(1, self.n_players):
             p = self.players[pid]
             if not p.alive or self.passed[pid]:
@@ -459,7 +465,7 @@ class MicroTFTEnv:
             self._opponent_turn(p)
         info: dict[str, Any] = {
             "is_new_round": False, "stage": self.stage, "round": self.round_idx,
-            "star_ups": events["star_ups"],
+            "star_ups": events["star_ups"], "league_seats": len(self.league_seats),
         }
         finished = all(self.passed[p.player_id] for p in self.players if p.alive) \
             or self.prep_steps >= cfg.max_actions_per_prep
@@ -491,6 +497,9 @@ class MicroTFTEnv:
                     self.apply_action(p, action)
                 return
         masks = self.action_masks(pid)
+        if pid in self._idle_bots and not any(o >= 0 for o in p.aug_options):
+            self.passed[pid] = True
+            return
         action = self.bots[pid].act(p, masks, self.stage)
         if action[0] == ACT_PASS:
             self.passed[pid] = True
@@ -500,23 +509,74 @@ class MicroTFTEnv:
     def _potential(self, p: PlayerState) -> float:
         """Dense-shaping potential, normalised to roughly ``[0, 1]`` per term.
 
-        * ``w_field_units`` x units on the board / level
-        * ``w_item_equip`` x items carried by *board* units / (3 x level)
-        * ``w_star_up``    x total stars of *board* units / (3 x level)
+        * ``w_field_units`` x copy-equivalents on the board / 9
+        * ``w_star_up``    x extra value of merged board units / 9
+        * ``w_item_equip`` x items carried by *board* units / (3 x 9)
+        * ``w_level``      x (level - 1) / 9
+        * ``w_pairs``      x pairs held (board or bench) / 9
+        * ``w_strength``   x surrogate solo score of the board (0 empty, 1 = nine 2-star units)
         * ``w_interest``   x interest tier / 5
+
+        A unit at star ``s`` is worth ``v(s) = (3**s - 1) / 2`` copy-equivalents (1, 4, 13):
+        three copies merge into a unit worth the copies plus one, so a star-up *on the board*
+        is rewarded instead of being punished as "two units fewer".  Nothing is divided by
+        ``level``: the potential is increasing in units, stars, items and level, so no action
+        that strengthens the board (levelling up in particular) can lower it.
 
         Using a potential (F = phi(s') - phi(s)) makes buy/sell/re-equip cycles sum to zero,
         so the dense terms cannot be farmed without fielding a real board.
         """
         cfg = self.cfg
-        level = max(p.level, 1)
-        board = [u for _, u in p.board_units()]
-        n = len(board)
-        items = sum(len(u.items) for u in board)
-        stars = sum(u.star for u in board)
+        values = [(3.0 ** u.star - 1.0) / 2.0 for _, u in p.board_units()]
+        items = sum(len(u.items) for _, u in p.board_units())
+        strength = self._board_strength(p) if cfg.w_strength > 0.0 and self.ensemble is not None else 0.0
         return (
-            cfg.w_field_units * n + cfg.w_item_equip * items / 3.0 + cfg.w_star_up * stars / 3.0
-        ) / level + cfg.w_interest * p.interest / 5.0
+            cfg.w_field_units * sum(values) + cfg.w_star_up * sum(v - 1.0 for v in values) / 3.0
+            + cfg.w_item_equip * items / 3.0 + cfg.w_level * (max(p.level, 1) - 1) + cfg.w_pairs * self._pairs(p)
+        ) / 9.0 + cfg.w_strength * strength + cfg.w_interest * p.interest / 5.0
+
+    @staticmethod
+    def _pairs(p: PlayerState) -> int:
+        """Champions held in two copies of the same star (board or bench): one more copy merges."""
+        counts: dict[tuple[int, int], int] = {}
+        for u in p.iter_units():
+            key = (u.champ_idx, u.star)
+            counts[key] = counts.get(key, 0) + 1
+        return sum(1 for n in counts.values() if n >= 2)
+
+    def _strength_norm(self) -> tuple[float, float]:
+        """Solo score of an empty board and of nine 2-star units (first ensemble member)."""
+        cached = getattr(self, "_strength_norm_cache", None)
+        if cached is None:
+            probe = [Board(units=[]), Board(units=[(i, 2, []) for i in range(min(9, len(self.patch.champions)))])]
+            enc = {k: torch.from_numpy(v) for k, v in encode_boards(probe, self.patch, self.fx, self.max_units).items()}
+            with torch.no_grad():
+                s = self.ensemble.models[0].solo_score(enc)
+            cached = (float(s[0]), float(s[1]))
+            self._strength_norm_cache = cached
+        return cached
+
+    def _board_strength(self, p: PlayerState) -> float:
+        """Standardised surrogate solo score of a board, cached until that board changes.
+
+        Only the first ensemble member is evaluated and only when the units, augments or
+        traits of the board change: this is a shaping hint, not a win probability.
+        """
+        key = (
+            tuple((u.champ_idx, u.star, tuple(u.items)) for _, u in p.board_units()),
+            tuple(p.augments), tuple(sorted(p.extra_traits.items())), self.portal_idx,
+        )
+        cached = self._strength_cache.get(p.player_id)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        enc = {k: torch.from_numpy(v)
+               for k, v in encode_boards([self._board(p)], self.patch, self.fx, self.max_units).items()}
+        with torch.no_grad():
+            score = float(self.ensemble.models[0].solo_score(enc)[0])
+        empty, reference = self._strength_norm()
+        strength = (score - empty) / max(reference - empty, 1e-6)
+        self._strength_cache[p.player_id] = (key, strength)
+        return strength
 
     # --------------------------------------------------------------------------------------
     # Combat

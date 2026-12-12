@@ -64,6 +64,9 @@ def _worker(remote: Any, parent_remote: Any, env_fn: EnvFn) -> None:
             elif cmd == "set_league":
                 env.league_policy = LeagueSeatPolicy.from_state(data) if data is not None else None
                 remote.send(True)
+            elif cmd == "set_idle":
+                env.bot_idle_prob = float(data)
+                remote.send(True)
             elif cmd == "close":
                 remote.close()
                 break
@@ -135,6 +138,9 @@ class _SyncWorker:
     def set_league(self, state: Optional[dict]) -> None:
         self.env.league_policy = LeagueSeatPolicy.from_state(state) if state is not None else None
 
+    def set_idle(self, prob: float) -> None:
+        self.env.bot_idle_prob = float(prob)
+
     def close(self) -> None:
         pass
 
@@ -145,6 +151,7 @@ class EnvPool:
     n_envs: int
 
     def set_league(self, state: Optional[dict]) -> None: ...
+    def set_idle(self, prob: float) -> None: ...
     def reset(self, seeds: Optional[list[int]] = None) -> tuple[np.ndarray, dict[str, np.ndarray], list[dict]]: ...
     def step(self, actions: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, np.ndarray], list[dict]]: ...
     def close(self) -> None: ...
@@ -174,6 +181,12 @@ class SubprocEnvPool(EnvPool):
     def set_league(self, state: Optional[dict]) -> None:
         for r in self.remotes:
             r.send(("set_league", state))
+        for r in self.remotes:
+            r.recv()
+
+    def set_idle(self, prob: float) -> None:
+        for r in self.remotes:
+            r.send(("set_idle", prob))
         for r in self.remotes:
             r.recv()
 
@@ -215,6 +228,10 @@ class SyncEnvPool(EnvPool):
     def set_league(self, state: Optional[dict]) -> None:
         for w in self.workers:
             w.set_league(state)
+
+    def set_idle(self, prob: float) -> None:
+        for w in self.workers:
+            w.set_idle(prob)
 
     def reset(self, seeds: Optional[list[int]] = None):
         seeds = seeds or [None] * self.n_envs  # type: ignore[list-item]

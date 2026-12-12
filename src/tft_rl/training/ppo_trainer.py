@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import random
 import time
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -48,6 +49,7 @@ class UpdateStats:
     eval_placement: float = float("nan")
     eval_top4: float = float("nan")
     eval_win: float = float("nan")
+    bot_idle: float = 0.0        # curriculum: share of prep rounds the heuristic bots skip
 
     def as_row(self) -> dict[str, float]:
         return {k: float(v) for k, v in self.__dict__.items()}
@@ -202,6 +204,12 @@ class PPOTrainer:
         self.update_idx = 0
         self.total_steps = 0
         self.best_placement = 9.0           # worse than any placement (1..8)
+        # curriculum state: share of prep rounds the heuristic bots skip
+        pc = cfg.ppo
+        self.bot_idle = float(pc.curriculum_start) if pc.curriculum else float(cfg.env.bot_idle_prob)
+        self._recent: deque[float] = deque(maxlen=max(pc.curriculum_window, 1))
+        self._idle_changed_at = 0
+        self.pool.set_idle(self.bot_idle)
         self._amp = cfg.ppo.amp and self.device.type == "cuda"
         self._last_obs: Optional[np.ndarray] = None
         self._last_masks: Optional[dict[str, np.ndarray]] = None
@@ -237,6 +245,7 @@ class PPOTrainer:
             "update": self.update_idx,
             "total_steps": self.total_steps,
             "best_placement": self.best_placement,
+            "bot_idle": self.bot_idle,
             "config": self.cfg.model_dump(),
             "rng": {
                 "torch": torch.get_rng_state(), "numpy": np.random.get_state(),
@@ -256,6 +265,9 @@ class PPOTrainer:
         self.update_idx = int(payload["update"])
         self.total_steps = int(payload["total_steps"])
         self.best_placement = float(payload.get("best_placement", 9.0))
+        if self.cfg.ppo.curriculum and "bot_idle" in payload:
+            self.bot_idle = float(payload["bot_idle"])
+            self.pool.set_idle(self.bot_idle)
         rng = payload.get("rng")
         if rng:
             torch.set_rng_state(rng["torch"].cpu() if isinstance(rng["torch"], torch.Tensor) else rng["torch"])
@@ -266,6 +278,38 @@ class PPOTrainer:
     # -- schedules -----------------------------------------------------------------------------
     def _progress(self) -> float:
         return min(1.0, self.update_idx / max(self.cfg.ppo.total_updates, 1))
+
+    def _update_curriculum(self, placements: np.ndarray, league_counts: np.ndarray) -> None:
+        """Adapt the share of idle bots to how well the learner does in its own lobbies.
+
+        Every finished episode contributes ``placement - league_seats / 2``: league seats are
+        frozen copies of the learner, so a lobby with ``k`` of them is expected to put the
+        learner at ``1 + (k + 1) / 2`` and subtracting ``k / 2`` brings all lobbies onto the
+        scale of a bot lobby.  The mean over the last ``curriculum_window`` episodes is compared
+        with the two thresholds every ``curriculum_check_every`` updates.
+        """
+        pc = self.cfg.ppo
+        if not pc.curriculum:
+            return
+        self._recent.extend(float(pl - k / 2.0) for pl, k in zip(placements, league_counts))
+        waited = self.update_idx - self._idle_changed_at
+        if (self.update_idx % max(pc.curriculum_check_every, 1) or waited < pc.curriculum_patience
+                or len(self._recent) < pc.curriculum_min_episodes):
+            return
+        score = float(np.mean(self._recent))
+        if score <= pc.curriculum_promote:
+            new = max(pc.curriculum_end, self.bot_idle - pc.curriculum_step)
+        elif score >= pc.curriculum_demote:
+            new = min(pc.curriculum_start, self.bot_idle + pc.curriculum_back)
+        else:
+            return
+        new = round(new, 6)
+        if new != self.bot_idle:
+            self.bot_idle = new
+            self._idle_changed_at = self.update_idx
+            self._recent.clear()           # judge the new difficulty on fresh games only
+            self.pool.set_idle(new)
+            self.log(f"curriculum: adjusted placement {score:.2f} -> bots idle in {new:.0%} of prep rounds")
 
     def _lr_factor(self) -> float:
         p = self.cfg.ppo
@@ -284,7 +328,12 @@ class PPOTrainer:
         return self.cfg.ppo.lr * factor
 
     # -- rollout -----------------------------------------------------------------------------
-    def collect(self, buffer: RolloutBuffer) -> tuple[np.ndarray, np.ndarray, float]:
+    def collect(self, buffer: RolloutBuffer) -> tuple[np.ndarray, np.ndarray, float, np.ndarray]:
+        """One rollout of ``[T, N]`` steps -> ``(placements, returns, steps/s, league seats)``.
+
+        ``league seats`` holds, for every finished episode, how many of its seven opponents
+        were league snapshots (the curriculum discounts them when judging a placement).
+        """
         p = self.cfg.ppo
         n = self.pool.n_envs
         self.model.eval()
@@ -302,6 +351,7 @@ class PPOTrainer:
         ep_rewards = np.zeros(n)
         finished: list[float] = []
         placements: list[int] = []
+        league_counts: list[int] = []
         t0 = time.time()
         for t in range(buffer.t):
             h_in = self._graph.hidden.clone() if self._graph is not None else self._hidden
@@ -334,6 +384,7 @@ class PPOTrainer:
                 if dones[i]:
                     pl = int(info["terminal_placement"]) - 1
                     placements.append(pl + 1)
+                    league_counts.append(int(info.get("league_seats", 0)))
                     finished.append(float(ep_rewards[i]))
                     for tt in ep_steps[i]:
                         buffer.place_label[tt, i] = pl
@@ -345,8 +396,8 @@ class PPOTrainer:
         self._last_obs, self._last_masks, self._is_new = obs, masks, is_new
         buffer.compute_gae(last_values, is_new, p.gamma_intra, p.gamma_inter, p.gae_lambda)
         finished_arr = np.asarray(finished, dtype=np.float64)
-        return (np.asarray(placements), finished_arr,
-                (buffer.t * n) / max(time.time() - t0, 1e-6))
+        return (np.asarray(placements), finished_arr, (buffer.t * n) / max(time.time() - t0, 1e-6),
+                np.asarray(league_counts))
 
     @torch.no_grad()
     def _bootstrap_values(self, obs: np.ndarray, is_new: np.ndarray) -> np.ndarray:
@@ -461,7 +512,10 @@ class PPOTrainer:
                 sm = torch.from_numpy(flat["src_mask"][idx]).to(self.device)
                 dm = torch.from_numpy(flat["dst_mask"][idx]).to(self.device)
                 with torch.autocast("cuda", dtype=torch.bfloat16, enabled=self._amp):
-                    out = self.model.evaluate(obs, hidden, is_new, a[:, 0], a[:, 1], a[:, 2], tm, sm, dm)
+                    out = self.model.evaluate(
+                        obs, hidden, is_new, a[:, 0], a[:, 1], a[:, 2], tm, sm, dm,
+                        norm_entropy=p.entropy_normalized, pointer_weight=p.ent_pointer_weight,
+                    )
                     logp, entropy, value_logits = out.logp.float(), out.entropy.float(), out.value_logits.float()
                     ratio = torch.exp(logp - old_logp)
                     pg = -torch.min(ratio * adv_b, torch.clamp(ratio, 1 - p.clip_coef, 1 + p.clip_coef) * adv_b).mean()
@@ -507,16 +561,18 @@ class PPOTrainer:
         buffer = RolloutBuffer(p.rollout_steps, self.pool.n_envs, OBS_DIM, self.cfg.model.d_model)
         while self.update_idx < total_updates:
             lr = self._set_lr()
-            placements, returns, sps = self.collect(buffer)
+            placements, returns, sps, league_counts = self.collect(buffer)
             losses = self.update(buffer)
             self.update_idx += 1
             self.total_steps += buffer.t * buffer.n
+            self._update_curriculum(placements, league_counts)
             stats = UpdateStats(
                 update=self.update_idx, step=self.total_steps,
                 mean_reward=float(returns.mean()) if len(returns) else float("nan"),
                 avg_placement=float(placements.mean()) if len(placements) else float("nan"),
                 top4_rate=float((placements <= 4).mean()) if len(placements) else float("nan"),
-                episodes=len(placements), lr=lr, ent_coef=self._ent_coef(), sps=sps, **losses,
+                episodes=len(placements), lr=lr, ent_coef=self._ent_coef(), sps=sps, bot_idle=self.bot_idle,
+                **losses,
             )
             if self.cfg.env.league_fraction > 0 and self.update_idx % max(p.eval_every, 1) == 0:
                 self.refresh_league()      # opponents track the current policy (self-play curriculum)
@@ -535,7 +591,8 @@ class PPOTrainer:
                 f"place={stats.avg_placement:.2f} top4={stats.top4_rate:.0%} ep={stats.episodes} "
                 f"pg={stats.pg_loss:.4f} v={stats.v_loss:.3f} ent={stats.entropy:.3f} "
                 f"aux=({stats.aux_combat:.3f},{stats.aux_place:.3f}) clip={stats.clipfrac:.2f} "
-                f"eval_place={stats.eval_placement:.2f} lr={stats.lr:.2e} sps={stats.sps:.0f}"
+                f"eval_place={stats.eval_placement:.2f} idle={stats.bot_idle:.2f} "
+                f"lr={stats.lr:.2e} sps={stats.sps:.0f}"
             )
             if on_update is not None:
                 on_update(stats)
