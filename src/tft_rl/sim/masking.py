@@ -9,6 +9,7 @@ With these masks every sampled action is guaranteed to be executable.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Optional
 
 import numpy as np
 
@@ -67,6 +68,9 @@ class MaskView:
     aug_options: list[int] = field(default_factory=lambda: [-1, -1, -1])
     aug_reroll_used: list[bool] = field(default_factory=lambda: [False, False, False])
     can_act: bool = True                       # False once the player has passed this phase
+    #: Occupied flag of each of the 28 hexes.  At a full board a bench unit may only swap
+    #: with an occupied hex; without this field it cannot enter the board at all then.
+    board_hexes: Optional[list[bool]] = None
 
     @property
     def board_count(self) -> int:
@@ -117,8 +121,11 @@ def compute_masks(view: MaskView) -> ActionMasks:
                 dst_mask[i, :NUM_HEXES] = True
             if view.bench_free > 0:
                 dst_mask[i, DST_BENCH] = True
-        elif not over_cap:
+        elif view.board_count < view.level:
             dst_mask[i, :NUM_HEXES] = True               # empty hex = move, occupied hex = swap
+        elif not over_cap and view.board_hexes is not None:
+            # full board: only a swap keeps the unit count at the level cap
+            dst_mask[i, :NUM_HEXES] = np.asarray(view.board_hexes[:NUM_HEXES], dtype=bool)
 
     # --- head 2: sources --------------------------------------------------------------------
     move_ok = dst_mask[:n_units].any(axis=1)

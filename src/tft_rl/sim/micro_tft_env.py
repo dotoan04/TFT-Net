@@ -174,6 +174,7 @@ class MicroTFTEnv:
             aug_options=list(p.aug_options),
             aug_reroll_used=list(p.aug_reroll_used),
             can_act=not self.passed[p.player_id],
+            board_hexes=[u is not None for u in p.board],
         )
 
     def action_masks(self, pid: int = 0) -> ActionMasks:

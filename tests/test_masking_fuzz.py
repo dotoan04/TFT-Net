@@ -101,15 +101,17 @@ def test_illegal_actions_are_coerced_to_pass(patch) -> None:
 def test_mask_semantics(patch) -> None:
     # 3 units on a level-3 board, 2 on the bench; every unit already holds 3 items
     units = [UnitView(i, 1, 3, True) for i in range(3)] + [UnitView(1, 1, 3, False), UnitView(2, 1, 3, False)]
+    occupied = [h in (0, 3, 9) for h in range(28)]
     view = MaskView(gold=4, level=3, units=units, bench_free=7,
                     shop=[ShopView(3, 2), ShopView(4, 5), ShopView(-1, 0), ShopView(5, 1), ShopView(6, 3)],
-                    item_bench=[0, -1, 1] + [-1] * 7)
+                    item_bench=[0, -1, 1] + [-1] * 7, board_hexes=occupied)
     m = compute_masks(view)
     assert m.type_mask[ACT_BUY] and m.src_mask[ACT_BUY, SHOP_OFFSET + 3]
     assert not m.src_mask[ACT_BUY, SHOP_OFFSET + 1]          # cannot afford the 5-cost
     assert not m.src_mask[ACT_BUY, SHOP_OFFSET + 2]          # empty slot
     assert not m.type_mask[ACT_EQUIP]                        # no unit has a free item slot
-    assert m.src_mask[ACT_MOVE, 4] and m.dst_mask[4, :28].all()   # bench unit swaps with a board unit
+    # full board (3 units, level 3): a bench unit may only swap with an occupied hex
+    assert m.src_mask[ACT_MOVE, 4] and list(np.flatnonzero(m.dst_mask[4, :28])) == [0, 3, 9]
     assert m.dst_mask[0, DST_BENCH] and not m.dst_mask[4, DST_BENCH]
     assert m.dst_mask[0, :28].all()                          # any hex: move or swap
 
@@ -126,7 +128,13 @@ def test_mask_semantics(patch) -> None:
                           + [UnitView(7, 1, 0, False)], bench_free=8,
                           shop=[ShopView(-1, 0)] * 5, item_bench=[-1] * 10)
     m = compute_masks(full_board)
-    assert m.src_mask[ACT_MOVE, 2] and not m.dst_mask[2, DST_BENCH]   # bench -> empty hex only
+    assert not m.src_mask[ACT_MOVE, 2]          # full board, hexes unknown: bench unit stays off
+
+    below_cap = MaskView(gold=0, level=3, units=[UnitView(i, 1, 0, True) for i in range(2)]
+                         + [UnitView(7, 1, 0, False)], bench_free=8,
+                         shop=[ShopView(-1, 0)] * 5, item_bench=[-1] * 10)
+    m = compute_masks(below_cap)
+    assert m.dst_mask[2, :28].all() and not m.dst_mask[2, DST_BENCH]   # room left: any hex
 
     over = MaskView(gold=0, level=2, units=[UnitView(i, 1, 0, True) for i in range(3)]
                     + [UnitView(7, 1, 0, False)], bench_free=8, shop=[ShopView(-1, 0)] * 5,
@@ -193,3 +201,22 @@ def test_vectorized_pools_agree(patch, tmp_path) -> None:
             obs, rewards, dones, masks, infos = pool.step(actions)
             assert np.isfinite(obs).all() and np.isfinite(rewards).all()
         pool.close()
+
+
+def test_board_never_exceeds_level(patch) -> None:
+    """Regression: a bench unit used to enter an empty hex at a full board (level + 1 units)."""
+    env = MicroTFTEnv(EnvConfig(seed=5), patch, None, seed=5)
+    rng = np.random.default_rng(5)
+    for _ in range(3000):
+        if env.done:
+            env.reset(seed=int(rng.integers(1 << 30)))
+        m = env.action_masks(0)
+        types = np.flatnonzero(m.type_mask)
+        t = int(rng.choice(types))
+        srcs = np.flatnonzero(m.src_mask[t])
+        s = int(rng.choice(srcs)) if len(srcs) else 0
+        dsts = np.flatnonzero(m.dst_mask[s])
+        d = int(rng.choice(dsts)) if len(dsts) else 0
+        env.step((t, s, d))
+        p = env.players[0]
+        assert p.board_count <= p.level, (p.board_count, p.level)
