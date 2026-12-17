@@ -1,0 +1,259 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 810" width="1200" height="810">
+  <defs>
+    <style>
+      .title { font-family: 'Segoe UI', 'DejaVu Sans', Arial, sans-serif; font-size: 20px; font-weight: 700; fill: #0f172a; }
+      .subtitle { font-family: 'Segoe UI', 'DejaVu Sans', Arial, sans-serif; font-size: 13px; fill: #475569; }
+      .sec-label { font-family: 'Segoe UI', 'DejaVu Sans', Arial, sans-serif; font-size: 12px; font-weight: 700; letter-spacing: 0.6px; fill: #334155; }
+      .box-title { font-family: 'Segoe UI', 'DejaVu Sans', Arial, sans-serif; font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .box-sub { font-family: 'Segoe UI', 'DejaVu Sans', Arial, sans-serif; font-size: 11px; fill: #334155; }
+      .mono { font-family: 'DejaVu Sans Mono', 'Consolas', monospace; font-size: 10.5px; fill: #475569; }
+      .mono-bold { font-family: 'DejaVu Sans Mono', 'Consolas', monospace; font-size: 11px; font-weight: 700; fill: #1e293b; }
+      .badge { font-family: 'DejaVu Sans Mono', 'Consolas', monospace; font-size: 10px; font-weight: 700; fill: #ffffff; }
+      .arrow { stroke: #475569; stroke-width: 1.8; fill: none; }
+      .arrow-purple { stroke: #7c3aed; stroke-width: 1.8; fill: none; }
+      .arrow-green { stroke: #059669; stroke-width: 1.8; fill: none; }
+      .arrow-amber { stroke: #d97706; stroke-width: 1.8; fill: none; }
+      .arrow-dashed { stroke: #64748b; stroke-width: 1.5; stroke-dasharray: 5,4; fill: none; }
+    </style>
+
+    <marker id="ah" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+      <polygon points="0 0, 9 3.5, 0 7" fill="#475569"/>
+    </marker>
+    <marker id="ah-purple" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+      <polygon points="0 0, 9 3.5, 0 7" fill="#7c3aed"/>
+    </marker>
+    <marker id="ah-green" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+      <polygon points="0 0, 9 3.5, 0 7" fill="#059669"/>
+    </marker>
+    <marker id="ah-amber" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+      <polygon points="0 0, 9 3.5, 0 7" fill="#d97706"/>
+    </marker>
+    <marker id="ah-gray" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+      <polygon points="0 0, 9 3.5, 0 7" fill="#64748b"/>
+    </marker>
+
+    <filter id="shadow" x="-3%" y="-3%" width="106%" height="108%">
+      <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+  </defs>
+
+  <!-- Canvas background -->
+  <rect x="0" y="0" width="1200" height="810" rx="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="36" y="40" class="title">Kiến trúc Mạng Tác tử TFT-Net v2</text>
+  <text x="36" y="61" class="subtitle">Entity-Centric FiLM Transformer + Inter-Round GRU + Autoregressive Pointer Heads  |  d_model = 128, ~1.0M tham số</text>
+  <line x1="36" y1="76" x2="1164" y2="76" stroke="#e2e8f0" stroke-width="1.2"/>
+
+  <!-- ==================== SECTION 1: INPUT OBSERVATIONS (TOP) ==================== -->
+  <text x="36" y="102" class="sec-label">1. ĐẦU VÀO ĐA THỰC THỂ (OBSERVATION TENSORS — CỐ ĐỊNH QUA MỌI PATCH)</text>
+
+  <!-- 6 Entity Input Boxes (x: 36..870) -->
+  <!-- Global [1] -->
+  <g filter="url(#shadow)">
+    <rect x="36" y="114" width="126" height="68" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.4"/>
+    <text x="99" y="136" text-anchor="middle" class="box-title">Global State</text>
+    <text x="99" y="153" text-anchor="middle" class="mono">[B, 12] → 1 tok</text>
+    <text x="99" y="170" text-anchor="middle" class="box-sub">HP, vàng, cấp, chuỗi</text>
+  </g>
+
+  <!-- Owned Units [20] -->
+  <g filter="url(#shadow)">
+    <rect x="174" y="114" width="166" height="68" rx="8" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.6"/>
+    <text x="257" y="136" text-anchor="middle" class="box-title">Owned Units (20)</text>
+    <text x="257" y="153" text-anchor="middle" class="mono">cont[20,32] + ids + items</text>
+    <text x="257" y="170" text-anchor="middle" class="box-sub">Bàn cờ + Hàng chờ</text>
+  </g>
+
+  <!-- Shop [5] -->
+  <g filter="url(#shadow)">
+    <rect x="352" y="114" width="144" height="68" rx="8" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.6"/>
+    <text x="424" y="136" text-anchor="middle" class="box-title">Shop Slots (5)</text>
+    <text x="424" y="153" text-anchor="middle" class="mono">unit + extra[5,4]</text>
+    <text x="424" y="170" text-anchor="middle" class="box-sub">Giá, bản sao, tộc/hệ</text>
+  </g>
+
+  <!-- Item Bench [10] -->
+  <g filter="url(#shadow)">
+    <rect x="508" y="114" width="118" height="68" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.4"/>
+    <text x="567" y="136" text-anchor="middle" class="box-title">Item Bench</text>
+    <text x="567" y="153" text-anchor="middle" class="mono">[B, 10] → 10 tok</text>
+    <text x="567" y="170" text-anchor="middle" class="box-sub">Kho trang bị</text>
+  </g>
+
+  <!-- Opponents [7] -->
+  <g filter="url(#shadow)">
+    <rect x="638" y="114" width="120" height="68" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.4"/>
+    <text x="698" y="136" text-anchor="middle" class="box-title">Opponents</text>
+    <text x="698" y="153" text-anchor="middle" class="mono">[B, 7, 12] → 7 tok</text>
+    <text x="698" y="170" text-anchor="middle" class="box-sub">7 đối thủ cùng sảnh</text>
+  </g>
+
+  <!-- Augment Options [3] -->
+  <g filter="url(#shadow)">
+    <rect x="770" y="114" width="122" height="68" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.4"/>
+    <text x="831" y="136" text-anchor="middle" class="box-title">Aug Options</text>
+    <text x="831" y="153" text-anchor="middle" class="mono">[B, 3, 16] → 3 tok</text>
+    <text x="831" y="170" text-anchor="middle" class="box-sub">Lựa chọn lõi mới</text>
+  </g>
+
+  <!-- Context Conditioning Input (Right side: Portal + Active Augments) -->
+  <g filter="url(#shadow)">
+    <rect x="920" y="114" width="244" height="68" rx="8" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.6"/>
+    <text x="1042" y="136" text-anchor="middle" class="box-title" fill="#5b21b6">Bối cảnh Trận đấu (Context)</text>
+    <text x="1042" y="153" text-anchor="middle" class="mono">portal[B,11] + aug_vec[B,3,16]</text>
+    <text x="1042" y="170" text-anchor="middle" class="box-sub">Cổng dịch chuyển &amp; Lõi đang sở hữu</text>
+  </g>
+
+  <!-- ==================== SECTION 2: ENCODERS & FILM BACKBONE ==================== -->
+  <!-- StatConditionedUnitEncoder Detail Box -->
+  <g filter="url(#shadow)">
+    <rect x="174" y="216" width="322" height="72" rx="9" fill="#dbeafe" stroke="#2563eb" stroke-width="1.8"/>
+    <rect x="184" y="224" width="104" height="17" rx="4" fill="#2563eb"/>
+    <text x="236" y="236" text-anchor="middle" class="badge" font-size="9.5">PATCH-INVARIANT</text>
+    <text x="295" y="237" class="box-title" style="font-size: 11.2px;">StatConditionedUnitEncoder</text>
+    <text x="335" y="258" text-anchor="middle" class="mono">MLP(32 chỉ số) + ItemEmb + id_gate(0.1) · ID_Emb</text>
+    <text x="335" y="276" text-anchor="middle" class="box-sub">Bật Token-level ID Dropout (p = 0.4) khi huấn luyện</text>
+  </g>
+
+  <!-- Other Projections Box -->
+  <g filter="url(#shadow)">
+    <rect x="508" y="216" width="384" height="72" rx="9" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+    <text x="700" y="239" text-anchor="middle" class="box-title">Linear / MLP Projections + Entity Type Embeddings</text>
+    <text x="700" y="259" text-anchor="middle" class="mono">Global(1) + Owned(20) + Shop(5) + Item(10) + Opp(7) + Aug(3)</text>
+    <text x="700" y="277" text-anchor="middle" class="box-sub">Chiếu toàn bộ 6 nhóm thực thể về cùng không gian d = 128</text>
+  </g>
+
+  <!-- Context Fusion Box -->
+  <g filter="url(#shadow)">
+    <rect x="920" y="216" width="244" height="72" rx="9" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.6"/>
+    <text x="1042" y="239" text-anchor="middle" class="box-title">Context Fusion (FiLM Cond)</text>
+    <text x="1042" y="259" text-anchor="middle" class="mono">cond = MLP([z_portal, mean(z_aug)])</text>
+    <text x="1042" y="277" text-anchor="middle" class="box-sub">Sinh (γ, β) điều chế từng tầng Transformer</text>
+  </g>
+
+  <!-- Arrows from Inputs to Encoders -->
+  <path d="M 257 182 L 257 216" class="arrow" marker-end="url(#ah)"/>
+  <path d="M 424 182 L 424 216" class="arrow" marker-end="url(#ah)"/>
+  <path d="M 567 182 L 567 216" class="arrow" marker-end="url(#ah)"/>
+  <path d="M 698 182 L 698 216" class="arrow" marker-end="url(#ah)"/>
+  <path d="M 831 182 L 831 216" class="arrow" marker-end="url(#ah)"/>
+  <path d="M 1042 182 L 1042 216" class="arrow-purple" marker-end="url(#ah-purple)"/>
+  <!-- Global arrow down to sequence bar -->
+  <path d="M 99 182 L 99 322" class="arrow" marker-end="url(#ah)"/>
+
+  <!-- 46-Token Sequence Bar -->
+  <g filter="url(#shadow)">
+    <rect x="36" y="324" width="856" height="36" rx="7" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.6"/>
+    <text x="464" y="347" text-anchor="middle" class="mono-bold">Chuỗi 46 Token Thực Thể  X ∈ ℝ^[B × 46 × 128]  (kèm Padding Mask)</text>
+  </g>
+  <path d="M 335 288 L 335 322" class="arrow" marker-end="url(#ah)"/>
+  <path d="M 700 288 L 700 322" class="arrow" marker-end="url(#ah)"/>
+
+  <!-- FiLM Transformer Backbone Box -->
+  <g filter="url(#shadow)">
+    <rect x="36" y="388" width="856" height="82" rx="10" fill="#eff6ff" stroke="#1d4ed8" stroke-width="2"/>
+    <rect x="50" y="398" width="130" height="19" rx="4" fill="#1d4ed8"/>
+    <text x="115" y="411" text-anchor="middle" class="badge">BACKBONE × 3 TẦNG</text>
+    <text x="192" y="412" class="box-title">FiLMTransformerLayer (Pre-LN, 4 Heads, d_ff = 256) + Final LayerNorm</text>
+    <text x="464" y="436" text-anchor="middle" class="mono-bold">x ← x + (1 + γ) ⊙ MultiHeadAttn(LN(x)) + β   →   x ← x + FFN(LN(x))</text>
+    <text x="464" y="456" text-anchor="middle" class="box-sub">film_gen khởi tạo 0 (Identity Start) • Chia sẻ trọng số khởi tạo từ Surrogate Backbone</text>
+  </g>
+  <path d="M 464 360 L 464 386" class="arrow" marker-end="url(#ah)"/>
+
+  <!-- FiLM Cond arrow into Transformer -->
+  <path d="M 1042 288 L 1042 429 L 894 429" class="arrow-purple" marker-end="url(#ah-purple)"/>
+  <rect x="914" y="405" width="114" height="20" rx="4" fill="#f5f3ff" stroke="#c4b5fd"/>
+  <text x="971" y="419" text-anchor="middle" class="mono" fill="#5b21b6">γ, β = film_gen</text>
+
+  <!-- ==================== SECTION 3: INTER-ROUND MEMORY + HEADS ==================== -->
+  <text x="36" y="518" class="sec-label">2. BỘ NHỚ LIÊN VÒNG (INTER-ROUND MEMORY) &amp; CÁC ĐẦU RA (POLICY / VALUE / AUXILIARY)</text>
+
+  <!-- Inter-round GRUCell -->
+  <g filter="url(#shadow)">
+    <rect x="36" y="538" width="234" height="106" rx="10" fill="#fefce8" stroke="#ca8a04" stroke-width="1.8"/>
+    <text x="153" y="562" text-anchor="middle" class="box-title">Inter-Round GRUCell</text>
+    <text x="153" y="582" text-anchor="middle" class="mono">h_t = GRU(tok_global, h_{t-1})</text>
+    <text x="153" y="602" text-anchor="middle" class="box-sub">Chỉ cập nhật khi sang vòng mới</text>
+    <text x="153" y="618" text-anchor="middle" class="box-sub">(giữ cố định trong pha chuẩn bị)</text>
+    <text x="153" y="635" text-anchor="middle" class="mono">h_t ∈ ℝ^[B, 128]</text>
+  </g>
+
+  <!-- Arrow from Backbone (Global token) to GRU -->
+  <path d="M 153 470 L 153 536" class="arrow" marker-end="url(#ah)"/>
+  <rect x="160" y="476" width="128" height="19" rx="4" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="224" y="489" text-anchor="middle" class="mono">tok_global [B,128]</text>
+
+  <!-- Autoregressive Pointer Heads Container -->
+  <g filter="url(#shadow)">
+    <rect x="304" y="538" width="588" height="234" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.8"/>
+    <rect x="318" y="548" width="218" height="19" rx="4" fill="#059669"/>
+    <text x="427" y="561" text-anchor="middle" class="badge">AUTOREGRESSIVE POINTER HEADS</text>
+    <text x="548" y="562" class="box-sub">Action Masking hợp lệ tuyệt đối ở cả 3 bước</text>
+
+    <!-- Head 1: Action Type -->
+    <rect x="318" y="580" width="170" height="114" rx="8" fill="#ffffff" stroke="#10b981" stroke-width="1.5"/>
+    <text x="403" y="602" text-anchor="middle" class="box-title" style="font-size: 11.5px;">Bước 1: Loại Hành Động</text>
+    <text x="403" y="620" text-anchor="middle" class="mono" style="font-size: 10px;">head_type(h_t)</text>
+    <text x="403" y="638" text-anchor="middle" class="mono-bold">13 Action Types</text>
+    <text x="403" y="658" text-anchor="middle" class="box-sub">BUY, SELL, MOVE, EQUIP,</text>
+    <text x="403" y="674" text-anchor="middle" class="box-sub">ROLL, LEVEL, PICK_AUG...</text>
+
+    <!-- Head 2: Source Pointer -->
+    <rect x="513" y="580" width="170" height="114" rx="8" fill="#ffffff" stroke="#10b981" stroke-width="1.5"/>
+    <text x="598" y="602" text-anchor="middle" class="box-title" style="font-size: 11.5px;">Bước 2: Con Trỏ Nguồn</text>
+    <text x="598" y="620" text-anchor="middle" class="mono" style="font-size: 9.6px;">q_src([h_t, emb(type)])</text>
+    <text x="598" y="638" text-anchor="middle" class="mono-bold">Dot-Prod → 35 Keys</text>
+    <text x="598" y="658" text-anchor="middle" class="box-sub">Owned[20] | Shop[5]</text>
+    <text x="598" y="674" text-anchor="middle" class="box-sub">| ItemBench[10]</text>
+
+    <!-- Head 3: Dest Pointer -->
+    <rect x="708" y="580" width="170" height="114" rx="8" fill="#ffffff" stroke="#10b981" stroke-width="1.5"/>
+    <text x="793" y="602" text-anchor="middle" class="box-title" style="font-size: 11.5px;">Bước 3: Con Trỏ Đích</text>
+    <text x="793" y="620" text-anchor="middle" class="mono" style="font-size: 9.6px;">q_dst([h_t, type, z_src])</text>
+    <text x="793" y="638" text-anchor="middle" class="mono-bold">Dot-Prod → 49 Keys</text>
+    <text x="793" y="658" text-anchor="middle" class="box-sub">28 Ô Bàn Cờ + 1 Bench</text>
+    <text x="793" y="674" text-anchor="middle" class="box-sub">+ Owned[20] (gắn đồ)</text>
+
+    <!-- Autoregressive arrows between heads -->
+    <path d="M 488 637 L 511 637" class="arrow-green" marker-end="url(#ah-green)"/>
+    <path d="M 683 637 L 706 637" class="arrow-green" marker-end="url(#ah-green)"/>
+
+    <!-- Factorized Policy Log-Prob formula -->
+    <rect x="318" y="710" width="560" height="46" rx="7" fill="#d1fae5" stroke="#34d399" stroke-width="1.2"/>
+    <text x="598" y="730" text-anchor="middle" class="mono-bold" style="font-size: 9.6px;">log π(a|s) = log π(a_type) + 𝟙_src·log π(a_src|a_type) + 𝟙_dst·log π(a_dst|a_type,a_src)</text>
+    <text x="598" y="747" text-anchor="middle" class="box-sub">Huấn luyện bằng Behavior Cloning (Warm-Start) → Dual-Gamma Maskable PPO + KL Anchor</text>
+  </g>
+
+  <!-- Entity Keys dashed arrow from Backbone to Pointer Heads -->
+  <path d="M 598 470 L 598 578" class="arrow-dashed" marker-end="url(#ah-gray)"/>
+  <path d="M 793 470 L 793 578" class="arrow-dashed" marker-end="url(#ah-gray)"/>
+  <rect x="610" y="476" width="236" height="19" rx="4" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="728" y="489" text-anchor="middle" class="mono">Entity Token Keys (Owned / Shop / Item)</text>
+
+  <!-- Arrow from GRU h_t to Action Heads -->
+  <path d="M 270 591 L 302 591" class="arrow-green" marker-end="url(#ah-green)"/>
+
+  <!-- Value & Auxiliary Heads (Right Column) -->
+  <g filter="url(#shadow)">
+    <rect x="920" y="538" width="244" height="106" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.8"/>
+    <text x="1042" y="562" text-anchor="middle" class="box-title">Value Head (Critic)</text>
+    <text x="1042" y="583" text-anchor="middle" class="mono-bold">Two-Hot Symlog (51 bins)</text>
+    <text x="1042" y="602" text-anchor="middle" class="mono">support ∈ [-6, +6]</text>
+    <text x="1042" y="621" text-anchor="middle" class="box-sub">Ổn định gradient trước phần thưởng</text>
+    <text x="1042" y="636" text-anchor="middle" class="box-sub">thang đo lớn (Dual-Gamma GAE)</text>
+  </g>
+
+  <g filter="url(#shadow)">
+    <rect x="920" y="666" width="244" height="106" rx="10" fill="#fef3c7" stroke="#d97706" stroke-width="1.8"/>
+    <text x="1042" y="690" text-anchor="middle" class="box-title">Auxiliary Heads (Học phụ trợ)</text>
+    <text x="1042" y="712" text-anchor="middle" class="mono">aux_combat_head → Thắng/Thua [1]</text>
+    <text x="1042" y="731" text-anchor="middle" class="mono">aux_place_head  → Thứ hạng [8]</text>
+    <text x="1042" y="754" text-anchor="middle" class="box-sub">Tăng tốc hội tụ biểu diễn tầng ẩn</text>
+  </g>
+
+  <!-- Arrow from GRU h_t down and across to Value & Aux heads -->
+  <path d="M 153 644 L 153 792 L 906 792 L 906 591 L 918 591" class="arrow-amber" marker-end="url(#ah-amber)"/>
+  <path d="M 906 719 L 918 719" class="arrow-amber" marker-end="url(#ah-amber)"/>
+  <text x="172" y="785" class="mono" fill="#b45309">h_t [B, 128] → Value &amp; Auxiliary Heads</text>
+</svg>

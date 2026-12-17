@@ -38,6 +38,18 @@ Riot tft-match-v1 ─► SQLite / JSONL ────► Lobbies 8 người ─�
                                        Behavior Cloning (Warm-Start) ──► TFT-Net v2 ◄── Dual-Gamma PPO
 ```
 
+### 1. Kiến trúc mạng tác tử TFT-Net v2
+
+<p align="center">
+  <img src="docs/images/tft_net_architecture.svg" alt="Kiến trúc mạng tác tử TFT-Net v2" width="100%">
+</p>
+
+### 2. Kiến trúc Mô hình Giao Tranh Thay Thế (Anti-Symmetric Ensemble Surrogate)
+
+<p align="center">
+  <img src="docs/images/surrogate_architecture.svg" alt="Kiến trúc Anti-Symmetric Ensemble Surrogate" width="100%">
+</p>
+
 ### Các thành phần chính của mô hình
 
 | Thành phần | Mô tả kỹ thuật |
@@ -151,6 +163,9 @@ TFT-Net/
 ├── configs/
 │   ├── default.yaml               # Cấu hình huấn luyện chuẩn (tối ưu cho GPU 4 GB VRAM)
 │   └── smoke.yaml                 # Cấu hình thu nhỏ để kiểm thử end-to-end
+├── docs/images/
+│   ├── tft_net_architecture.svg   # Sơ đồ kiến trúc mạng tác tử TFT-Net v2
+│   └── surrogate_architecture.svg # Sơ đồ kiến trúc Anti-Symmetric Ensemble Surrogate
 ├── scripts/                       # Entrypoint cho từng bước trong pipeline
 │   ├── fetch_cdragon.py
 │   ├── crawl_riot.py
