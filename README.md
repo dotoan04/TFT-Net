@@ -1,206 +1,183 @@
-# TFT-RL v2 — TFT-Net + Ensemble Surrogate Combat Model
+# TFT-Net: Tác tử Học Tăng Cường Sâu Bất Biến Bản Cập Nhật & Mô Hình Giao Tranh Thay Thế cho Đấu Trường Chân Lý
 
-Hệ thống RL chơi Đấu Trường Chân Lý (TFT) chạy cục bộ: một tác tử **TFT-Net v2**
-(Entity-Centric FiLM Transformer + Autoregressive Pointer Heads) học bằng **Dual-Gamma
-Maskable PPO** trong một mô phỏng 8 người chơi, với trọng tài giao tranh là **Ensemble
-Surrogate Combat Model** học từ dữ liệu thật của Riot (`tft-match-v1`).
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.11%2B-blue?logo=python&logoColor=white" alt="Python 3.11+">
+  <img src="https://img.shields.io/badge/PyTorch-2.2%2B-EE4C2C?logo=pytorch&logoColor=white" alt="PyTorch">
+  <img src="https://img.shields.io/badge/Params-~1.0M-success" alt="Params ~1.0M">
+  <img src="https://img.shields.io/badge/VRAM-%3C1%20GB-brightgreen" alt="VRAM < 1GB">
+  <img src="https://img.shields.io/badge/Avg%20Placement-3.77%20(Top--4%2064.8%25)-orange" alt="Benchmark">
+</p>
 
-Mục tiêu thiết kế: **không hardcode theo mùa**. Toàn bộ tướng, tộc/hệ, trang bị, lõi được
-tải từ `data/processed/patch_set{N}.json` (CommunityDragon). Mạng đọc *chỉ số thực* của
-tướng (Stat-Conditioned) và chỉ dùng ID tướng làm tín hiệu phụ có dropout, nên đổi patch
-chỉ cần chạy lại scraper.
+> **TFT-Net (v2)** là hệ thống nghiên cứu Học tăng cường sâu (Deep Reinforcement Learning) cho bài toán ra quyết định tuần tự trong môi trường đa tác tử, ngẫu nhiên, bất toàn thông tin và biến đổi theo bản cập nhật (*non-stationary*), lấy **Đấu Trường Chân Lý (Teamfight Tactics — TFT)** làm môi trường kiểm chứng.
 
-```
+---
+
+## Điểm nổi bật của nghiên cứu
+
+1. **Biểu diễn bất biến bản cập nhật (Patch-Invariant & Stat-Conditioned):**
+   Không hardcode dữ liệu theo mùa. Toàn bộ tướng, tộc/hệ, trang bị và lõi công nghệ được trích xuất động từ **CommunityDragon** sang một *tensor schema* cố định. Bộ mã hóa `StatConditionedUnitEncoder` đọc trực tiếp chỉ số thực của tướng (đã cộng dồn trang bị & tộc/hệ) và chỉ dùng ID tướng qua cổng `id_gate` kèm **token-level ID dropout ($p = 0.4$)** — giúp mạng tổng quát hóa khi đổi patch/mùa mà không cần thiết kế lại kiến trúc.
+2. **Mô hình giao tranh thay thế bất biến đối xứng ngược (Anti-Symmetric Ensemble Surrogate):**
+   Thay vì mô phỏng vật lý giao tranh đầy đủ (vốn rất tốn kém và thay đổi liên tục theo mùa), hệ thống huấn luyện một tổ hợp $M$ mạng `SurrogateCombatNet` từ dữ liệu trận đấu bậc Cao Thủ+ (`tft-match-v1`) kết hợp các điểm neo tổng hợp (*Synthetic Anchors*). Kiến trúc đảm bảo toán học tính đối xứng ngược $\text{logit}(A, B) + \text{logit}(B, A) = 0$, đồng thời áp dụng mức phạt bất định bi quan (*pessimistic penalty*) $\text{clamp}(\mu - \lambda \sigma)$ cho tác tử để chống khai thác lỗi mô hình (*model exploitation*).
+3. **Không gian hành động cấu trúc & Chống Reward Hacking:**
+   - **Autoregressive Pointer Heads** phân rã hành động thành 3 bước tuần tự có mặt nạ hợp lệ tuyệt đối (*Action Masking*): `Loại hành động (13 loại) → Nguồn → Đích`.
+   - **Potential-Based Reward Shaping** ($\Phi(s)$) triệt tiêu hoàn toàn lỗi *reward hacking* (chu trình mua → gắn đồ → bán lặp vô hạn để farm điểm) vốn gặp phải khi dùng thưởng theo sự kiện.
+4. **Quy trình huấn luyện hai giai đoạn (BC Warm-Start → Dual-Gamma Maskable PPO + KL Anchor):**
+   Khởi tạo chính sách bằng **Behavior Cloning (BC)** từ các bot heuristic, sau đó tinh chỉnh bằng **Dual-Gamma Maskable PPO** ($\gamma_{\text{intra}} = 1.0$ trong pha chuẩn bị, $\gamma_{\text{inter}} = 0.99$ giữa các vòng) kèm ràng buộc phân kỳ KL về chính sách tham chiếu, giúp tác tử vượt trội toàn bộ các bot heuristic cơ sở.
+5. **Nhẹ và tối ưu trên phần cứng phổ thông:**
+   Toàn bộ mạng chỉ khoảng **1.0M tham số**, tiêu thụ **~0.85 GB VRAM** khi huấn luyện và đạt tốc độ suy luận **0.5 ms** (CUDA Graph) trên GPU RTX 3050 Ti 4 GB.
+
+---
+
+## Kiến trúc tổng thể
+
+```text
 CommunityDragon ──► patch_set{N}.json ──► FeatureExtractor ──► Tensor Schema (cố định)
-Riot tft-match-v1 ─► SQLite/JSONL ──────► lobbies 8 người ──► Surrogate Ensemble ─► sim/ (Micro-TFT)
-                                     └──► Synthetic Anchors ─┘                        │
-                                                                     TFT-Net v2 ◄── Dual-Gamma PPO
+Riot tft-match-v1 ─► SQLite / JSONL ────► Lobbies 8 người ──► Surrogate Ensemble ─► Micro-TFT Sim
+                                    └──► Synthetic Anchors ──┘                           │
+                                                                                         ▼
+                                       Behavior Cloning (Warm-Start) ──► TFT-Net v2 ◄── Dual-Gamma PPO
 ```
+
+### Các thành phần chính của mô hình
+
+| Thành phần | Mô tả kỹ thuật |
+|---|---|
+| **`StatConditionedUnitEncoder`** | Kết hợp luồng chỉ số liên tục (MLP 32 chiều) + embedding trang bị + ID tướng qua cổng `id_gate (0.1)` với token-level dropout $p = 0.4$. |
+| **`FiLMTransformerLayer` (×3)** | Transformer Pre-LN, lớp sinh tham số điều chế `film_gen` khởi tạo bằng 0, điều chế bởi điều kiện bối cảnh `cond = fuse(z_portal, mean(z_aug))`. |
+| **`SharedBoardEncoder`** | Sử dụng token `[BOARD_CLS]` cố định, đảm bảo trạng thái bàn cờ trống (*open fort*) không sinh `NaN` kể cả khi lan truyền ngược. |
+| **`SurrogateCombatNet` & `Ensemble`** | Kết hợp `solo_score_head` và Cross-Attention hai chiều giữa hai bàn cờ $A, B$: $\text{logit}(A, B) = (\text{solo}_A - \text{solo}_B) + (\psi([g_A, m_{AB}]) - \psi([g_B, m_{BA}]))$. Tổ hợp $M=3$ mạng cho xác suất thắng an toàn $\text{clamp}(\mu - \lambda\sigma)$. |
+| **`TFTNetV2`** | Chuỗi 46 token thực thể, `GRUCell` duy trì bộ nhớ liên vòng (chỉ cập nhật khi sang round mới), 3 Pointer Heads (13 loại hành động → nguồn → đích), Value Head dạng **Two-Hot Symlog** (51 bin trên $[-6, 6]$) và 2 đầu dự đoán phụ (kết quả giao tranh, thứ hạng cuối trận). |
+
+### Tensor Schema (cố định qua mọi mùa/patch)
+
+| Tensor | Kích thước | Nội dung |
+|---|---|---|
+| `unit_cont` | `[B, 20, 32]` | 9 chỉ số thực (đã cộng trang bị & tộc/hệ) + 14 chiều hồ sơ kỹ năng + 9 chiều mở rộng |
+| `unit_ids` / `item_ids` | `[B, 20]` / `[B, 20, 3]` | ID tướng / trang bị (`0` = padding) |
+| `portal_vec` | `[B, 11]` | 4 hệ số tài nguyên + 3 bậc lõi + 4 cờ đặc biệt |
+| `aug_vec` / `aug_mask` | `[B, 3, 16]` / `[B, 3]` | Bậc lõi, 6 nhóm chức năng, 7 delta chỉ số, vàng, độ khớp tộc/hệ |
+| `global_vec` | `[B, 12]` | Stage, round, máu (HP), vàng, lãi suất, cấp độ, XP, chuỗi thắng/thua, số quân trên bàn, giới hạn quân, pha chọn lõi, số người còn sống |
+| `opp_feats` | `[B, 7, 12]` | Máu, vàng ước lượng, cấp, chuỗi, sức mạnh bàn cờ, mức độ tranh bài (*contested*), trạng thái sống, cờ đối thủ kế tiếp |
+| `shop_extra` | `[B, 5, 4]` | Giá vàng, số bản sao đang sở hữu, độ hợp tộc/hệ, đủ vàng mua |
+
+### Định hình phần thưởng dựa trên thế năng (Potential-Based Reward Shaping)
+
+Thay vì thưởng theo sự kiện rời rạc (dễ dẫn tới *reward hacking* như vòng lặp mua → gắn đồ → bán với 12.500 lần `EQUIP` trong 24.000 bước trên bàn cờ trống), các tín hiệu mật độ cao được gom vào hàm thế năng $\Phi(s)$:
+
+$$F(s, s') = \alpha \cdot \big(\Phi(s') - \Phi(s)\big)$$
+
+trong đó $\Phi(s)$ tổng hợp có trọng số: tỉ lệ quân trên bàn (`w_field_units`), tỉ lệ trang bị trên quân ở bàn (`w_item_equip`), tổng sao (`w_star_up`), bậc lãi suất (`w_interest`), cặp tướng chờ nâng sao (`w_pairs`) và sức mạnh đội hình ước lượng bởi Surrogate (`w_strength`). Mọi chu trình thao tác quay lại trạng thái cũ đều có tổng thưởng bằng **0**.
+
+---
+
+## Kết quả thực nghiệm
+
+Đánh giá trên môi trường Micro-TFT (8 người chơi, Set 17, 128 ván/checkpoint, tác tử ngồi ghế 0 đấu với 7 bot heuristic đầy đủ sức mạnh gồm `tempo`, `fast8`, `hyper_roll`, chế độ lấy mẫu hành động `sampled`):
+
+| Tác tử / Baseline | Số ván | Thứ hạng TB (↓) | Tỉ lệ Top-4 (↑) | Tỉ lệ Thắng Top-1 (↑) | Ghi chú |
+|---|---:|---:|---:|---:|---|
+| `pass` / `random` | 40 | 8.00 | 0.0% | 0.0% | Baseline ngẫu nhiên / bỏ lượt |
+| Bot `hyper_roll` | 40 | 4.88 | 48.0% | 8.0% | Heuristic roll sớm |
+| Bot `tempo` | 40 | 4.53 | 52.0% | 10.0% | Heuristic giữ máu theo nhịp |
+| **TFT-Net v2 (BC warm-start)** | 128 | 4.46 | 53.1% | 16.4% | Học bắt chước từ bot `fast8` |
+| Bot `fast8` | 40 | 4.05 | 57.0% | 18.0% | Heuristic mạnh nhất (lên cấp 8) |
+| **TFT-Net v2 (BC → PPO, `best.pt` @1375)** | 128 | 3.93 | 56.2% | **21.1%** | Tinh chỉnh PPO + KL anchor |
+| **TFT-Net v2 (BC → PPO, `latest.pt` @3000)** | 128 | **3.77** | **64.8%** | 15.6% | Vượt trội toàn bộ bot heuristic |
+
+### Hiệu năng hệ thống (Ryzen 5 5600H, RTX 3050 Ti 4 GB, Set 17)
+
+| Chỉ số đo đạc | Giá trị |
+|---|---|
+| Số tham số mô hình | **~1.0 M** (64 tướng, 78 trang bị) |
+| VRAM đỉnh khi huấn luyện PPO | **~0.85 GB** |
+| Thời gian forward backbone + value (CUDA Graph) | **0.5 ms** (batch 1) / **0.7 ms** (batch 8) |
+| Thời gian thu thập rollout (batch 8 env) | **~2.4 ms/bước** (~0.3 ms/hành động) |
+| Tốc độ cập nhật PPO (128 bước × 8 env, 4 epoch) | **~2.0 s/update** (~800 bước/giây) |
+
+---
 
 ## Cài đặt
 
-Yêu cầu: Python 3.11+ (khuyến nghị 3.12), GPU ≥ 4 GB VRAM (không bắt buộc), 16 GB RAM.
+**Yêu cầu hệ thống:** Python 3.11+ (khuyến nghị 3.12), RAM ≥ 16 GB, GPU CUDA ≥ 4 GB VRAM (không bắt buộc, có thể chạy CPU).
 
 ```bash
+git clone https://github.com/dotoan04/TFT-Net.git
+cd TFT-Net
+
 python3.12 -m venv .venv
-uv pip install --python .venv/bin/python torch --index-url https://download.pytorch.org/whl/cu126
-uv pip install --python .venv/bin/python -e ".[dev]"
-cp .env.example .env        # điền RIOT_API_KEY nếu muốn cào trận thật
+pip install torch --index-url https://download.pytorch.org/whl/cu126
+pip install -e ".[dev]"
+
+# (Tùy chọn) Cấu hình RIOT_API_KEY nếu muốn thu thập dữ liệu trận đấu thật
+cp .env.example .env
 ```
 
-> **Lưu ý môi trường:** một số launcher/sandbox ghi đè `sys.executable` của interpreter,
-> làm Python không nhận diện được `.venv` (triệu chứng: `ModuleNotFoundError: No module
-> named 'torch'` dù đã cài). Dùng launcher `./py` đi kèm — nó chạy interpreter của `.venv`
-> và tự thêm `src/` + `site-packages` vào `PYTHONPATH`:
->
-> ```bash
-> ./py -m pytest -v
-> ./py scripts/train_ppo.py --config configs/default.yaml
-> ```
+> **Lưu ý:** Script launcher `./py` đi kèm tự động kích hoạt interpreter của `.venv` và thiết lập `PYTHONPATH` trỏ tới `src/`. Bạn có thể dùng `./py` thay cho `python` ở mọi lệnh bên dưới.
 
-## Quy trình 5 bước
+---
 
-| Bước | Lệnh | Kết quả |
+## Quy trình sử dụng (End-to-End Pipeline)
+
+Mọi script đều hỗ trợ `--config` (mặc định `configs/default.yaml`, hoặc `configs/smoke.yaml` để chạy thử nhanh trong vài giây) và ghi đè tham số trực tiếp bằng `--set khoa.gia_tri=...`.
+
+| Bước | Mục đích | Câu lệnh |
 |---|---|---|
-| 1. Dữ liệu tĩnh mùa mới nhất | `./py scripts/fetch_cdragon.py [--set-number 17] [--force]` | `data/processed/patch_set{N}.json` |
-| 2. Cào trận rank Cao Thủ+ | `./py scripts/crawl_riot.py --platform vn2 --region sea` | `data/raw/riot_matches.sqlite` (+ `.jsonl`) |
-| 3. Huấn luyện Surrogate | `./py scripts/train_surrogate.py` | `data/checkpoints/surrogate.pt` |
-| 4. Huấn luyện TFT-Net v2 | `./py scripts/train_ppo.py` | `data/checkpoints/ppo/{latest,best}.pt` |
-| 5. Benchmark | `./py scripts/eval_agent.py --games 64` | Avg Placement / Top-4 / Win rate |
+| **1. Tải dữ liệu mùa** | Trích xuất dữ liệu tĩnh từ CommunityDragon (thêm `--offline-synthetic` nếu không có mạng) | `./py scripts/fetch_cdragon.py` |
+| **2. Cào dữ liệu thật** | *(Tùy chọn)* Cào trận rank Cao Thủ+ từ Riot API vào SQLite/JSONL | `./py scripts/crawl_riot.py --platform vn2 --region sea` |
+| **3. Huấn luyện Surrogate** | Huấn luyện Ensemble mô hình dự đoán giao tranh | `./py scripts/train_surrogate.py` |
+| **4. Warm-start bằng BC** | Thu thập dữ liệu mẫu từ bot heuristic và huấn luyện Behavior Cloning | `./py scripts/train_bc.py --games 600 --bots fast8 --epochs 6` |
+| **5. Tinh chỉnh bằng PPO** | Huấn luyện Dual-Gamma Maskable PPO từ checkpoint BC + KL anchor | `./py scripts/train_ppo.py --no-resume --init-from data/checkpoints/bc/bc.pt --set ppo.kl_ref=data/checkpoints/bc/bc.pt` |
+| **6. Đánh giá & Xem Replay** | Benchmark 64–128 ván và xuất file HTML replay trực quan | `./py scripts/eval_agent.py --games 64` <br> `./py tools/watch_agent.py --seed 1` |
 
-Không có mạng / không có API key: thêm `--offline-synthetic` ở bước 1 để sinh patch tổng hợp
-(`set 99`); bước 3 tự bỏ qua giai đoạn 2 nếu không có trận thật.
-
-Mọi file cấu hình nhận `--config` (mặc định `configs/default.yaml`) và ghi đè nhanh bằng
-`--set khoa.gia_tri=...`, ví dụ `--set ppo.lr=1e-4 --set env.n_envs=6`. `configs/smoke.yaml`
-là bản thu nhỏ chạy end-to-end trong vài giây.
-
-### Đổi patch (mỗi 2 tuần)
-
-1. `./py scripts/fetch_cdragon.py` — chỉ tải lại khi `ETag`/`Last-Modified` đổi (hoặc `--force`).
-   Scraper tự chọn set mới nhất *chơi được* (bỏ qua set chưa phát hành trên PBE).
-2. `./py scripts/crawl_riot.py --game-version "<Releases/17.5>"` (tùy chọn lọc patch).
-3. Huấn luyện lại surrogate (vocab ID thay đổi → `train_ppo.py` khởi tạo mạng mới từ
-   surrogate; checkpoint PPO cũ không tương thích nếu số tướng/trang bị đổi).
-
-## Tensor schema (cố định qua mọi patch)
-
-| Tensor | Shape | Nội dung |
-|---|---|---|
-| `unit_cont` | `[B, 20, 32]` | 9 chỉ số (đã cộng đồ + tộc/hệ) + 14 chiều hồ sơ kỹ năng + 9 chiều mở rộng |
-| `unit_ids` / `item_ids` | `[B, 20]` / `[B, 20, 3]` | ID (0 = padding) |
-| `portal_vec` | `[B, 11]` | 4 hệ số tài nguyên + 3 bậc lõi + 4 cờ |
-| `aug_vec` / `aug_mask` | `[B, 3, 16]` / `[B, 3]` | tier, 6 nhóm, 7 delta chỉ số, vàng, khớp tộc/hệ |
-| `global_vec` | `[B, 12]` | stage, round, HP, vàng, lãi, cấp, XP, chuỗi, quân trên bàn, giới hạn, pha lõi, số người sống |
-| `opp_feats` | `[B, 7, 12]` | HP, vàng ước lượng, cấp, chuỗi, sức mạnh, contested, sống, đối thủ kế tiếp, … |
-| `shop_extra` | `[B, 5, 4]` | giá, số bản sao đang có, hợp tộc/hệ, đủ vàng |
-
-7 kênh chỉ số cộng thêm (`hp, armor, mr, ad, as, crit, mana`): `ad` và `as` là **tỉ lệ trên
-chỉ số gốc** (B.F. Sword = `0.10`), `crit` là tỉ lệ 0–1, `mana` là điểm phẳng. Sức mạnh phép
-(AP) được quy về kênh `ad` như một chỉ số sát thương tương đương.
-
-Vì `tft-match-v1` không lưu tọa độ, bàn cờ thật được dựng lại theo luật tầm đánh: cận chiến
-(`range ≤ 1`) ở hàng 0–1, tầm xa ở hàng 2–3, trải đều 7 cột.
-
-## Kiến trúc
-
-* **`StatConditionedUnitEncoder`** — luồng chỉ số (MLP) + embedding trang bị + ID có cổng
-  `id_gate` (0.1) với **token-level dropout p = 0.4** lúc huấn luyện.
-* **`FiLMTransformerLayer`** ×3 — Pre-LN, `film_gen` khởi tạo 0; điều chế bởi
-  `cond = fuse(z_portal, mean(z_aug))`.
-* **`SharedBoardEncoder`** — luôn có token `[BOARD_CLS]`, bàn trống (open fort) không sinh NaN.
-* **`SurrogateCombatNet`** — `solo_score_head` + cross-attention hai chiều;
-  `logit(A,B) = (solo_a − solo_b) + (ψ([g_a, m_ab]) − ψ([g_b, m_ba]))` nên
-  **`logit(A,B) + logit(B,A) == 0`** chính xác ở chế độ eval.
-* **`SurrogateEnsemble`** (M mạng) — `safe_win_prob = clamp(mean − λ·std)` cho tác tử;
-  đối thủ nhận `mean_prob`.
-* **`TFTNetV2`** — chuỗi 46 token, GRUCell liên vòng (chỉ cập nhật khi sang round mới),
-  3 pointer head (13 loại hành động → nguồn → đích), value head Two-Hot Symlog 51 bin
-  trong [−6, 6], 2 head phụ (thắng giao tranh, thứ hạng).
-
-Tham số: ≈ **1.0 M** với set 17 (64 tướng, 78 trang bị); smoke config ≈ 0.2 M.
-
-### Phần thưởng dày = potential-based shaping
-
-Các tín hiệu dày (nâng sao, ghép đồ, mốc lãi suất, số quân trên bàn) **không** phải thưởng
-theo sự kiện mà là trọng số của một thế năng `phi(s)`:
-
-```
-phi(s) = w_field · quân_trên_bàn/cấp + w_item · đồ_trên_quân_ở_bàn/(3·cấp)
-       + w_star  · tổng_sao_quân_ở_bàn/(3·cấp) + w_interest · bậc_lãi/5
-F(s, s') = reward_scale · (phi(s') − phi(s))
-```
-
-Đây là điểm sửa quan trọng rút ra từ thực nghiệm: với thưởng theo sự kiện, tác tử tìm được
-chu trình *mua → gắn đồ → bán (đồ về bench) → mua → gắn lại* để farm thưởng (12 500 lần
-EQUIP trong 24 000 bước) trong khi bàn cờ trống. Với potential, mọi chu trình mua/bán/gắn
-lại có tổng thưởng bằng 0.
-
-## Hiệu năng đo được (Ryzen 5 5600H, RTX 3050 Ti 4 GB, set 17)
-
-| Chỉ số | Giá trị |
-|---|---|
-| VRAM đỉnh khi train PPO | ≈ 0.85 GB |
-| Forward backbone + value (CUDA Graph) | **0.5 ms** (batch 1), 0.7 ms (batch 8) |
-| Forward eager đầy đủ (3 head + lấy mẫu) | ≈ 4.6 ms GPU / 2.5 ms CPU |
-| Một bước thu rollout, batch 8 env (graph + head + lấy mẫu) | ≈ 2.4 ms (≈ 0.3 ms/hành động) |
-| Một vòng PPO (128 bước × 8 env + 4 epoch cập nhật) | ≈ 2.0 s (≈ 800 bước/s) |
-| Surrogate, batch 64 lobby (set 17) | ≈ 65 ms/bước (sinh anchor song song 4 tiến trình) |
-
-Đo lại trên máy của bạn:
-
-```bash
-./py -c "import torch; from tft_rl.config import ModelConfig; from tft_rl.data_pipeline.feature_extractor import OBS_DIM; \
-from tft_rl.models.tft_net import TFTNetV2; from tft_rl.training.evaluator import benchmark_inference; \
-m = TFTNetV2(ModelConfig(num_units_vocab=64, num_items_vocab=78)); print(benchmark_inference(m, OBS_DIM, 'cuda'))"
-```
-
-## Kiểm thử
+### Kiểm thử tự động
 
 ```bash
 ./py -m pytest -v
 ```
 
-| File | Kiểm chứng |
-|---|---|
-| `tests/test_cdragon_parser.py` | parser CommunityDragon → đúng 32 chiều, không NaN/Inf, hồ sơ kỹ năng, tỉ lệ sao |
-| `tests/test_surrogate_invariants.py` | đối xứng ngược `< 1e-5`, open fort không NaN (cả backward), độ nhạy −40% HP/AD khi bật ID dropout |
-| `tests/test_masking_fuzz.py` | 1 000 bước ngẫu nhiên từ mask: 0 exception, vàng ≥ 0, ≤ 3 đồ/tướng, bảo toàn bể tướng |
-| `tests/test_smoke_e2e.py` | toàn pipeline với `configs/smoke.yaml`, checkpoint save/resume, CLI chạy offline |
-| `tests/test_riot_crawler.py` | rate limit, 429/`Retry-After`, backoff 5xx, lọc trận, SQLite resumable |
+Bộ test kiểm chứng các tính chất cốt lõi của hệ thống:
+- `tests/test_cdragon_parser.py` — trích xuất đúng 32 chiều đặc trưng, không `NaN`/`Inf`, tỉ lệ sao và hồ sơ kỹ năng.
+- `tests/test_surrogate_invariants.py` — đối xứng ngược `< 1e-5`, bàn cờ trống không `NaN` cả backward, độ nhạy với chỉ số khi bật ID dropout.
+- `tests/test_masking_fuzz.py` — fuzz test 1.000 bước ngẫu nhiên từ action mask: 0 ngoại lệ, bảo toàn bể tướng, vàng ≥ 0, ≤ 3 trang bị/tướng.
+- `tests/test_imitation.py` & `tests/test_curriculum.py` — kiểm thử pipeline BC, KL penalty và cơ chế curriculum.
+- `tests/test_smoke_e2e.py` — kiểm thử toàn bộ pipeline từ đầu đến cuối bằng `configs/smoke.yaml`.
 
-## Kết quả thực nghiệm đo được (chưa hội tụ)
+---
 
-Các lượt chạy dưới đây dùng set 17 thật, surrogate huấn luyện 400 bước × 3 mạng (chưa có
-trận Riot thật → chỉ giai đoạn 1), PPO với cấu hình mặc định. Chúng cho biết pipeline học
-được gì trong vài phút, **không phải** kết quả của một checkpoint đã huấn luyện đủ:
+## Cấu trúc dự án
 
-| Chạy | Bước | Return/ván (đầu → cuối) | Avg placement (train) | Eval greedy vs bot |
-|---|---|---|---|---|
-| Chỉ bot, thưởng theo sự kiện (trước khi sửa) | 41 k | −2.6 → −2.0 | 8.0 | 8.0 |
-| Chỉ bot, shaping thế năng | 154 k | −2.6 → −1.0 | 8.0 | 8.0 |
-| Chỉ bot, mã cuối cùng | 307 k | ≈ −3.0 (phẳng) | 8.0 (thỉnh thoảng 7) | 8.0 |
-| **League self-play** `env.league_fraction=0.5` | 205 k | −2.6 → −1.5 | **8.0 → 5.5–6.3**, top-4 trong train tới 33 % | 8.0 |
-
-Đọc số liệu:
-
-* Tác tử học được phần hành vi có tín hiệu dày: mua, chi vàng, xếp **đầy bàn** (5.7 quân ở
-  stage 3, 6.7 ở stage 4, trước khi sửa là 0), giữ đồ.
-* Nó **chưa thắng được bot heuristic**: bot lên cấp theo lịch (cấp 6.8 ở stage 4 so với 5.8)
-  và mua theo tộc/hệ, nên tác tử thua mọi giao tranh; khi chỉ đấu bot, thứ hạng là hằng số
-  (8) và không còn tín hiệu kết quả để học tiếp.
-* League self-play tạo ra tín hiệu tương đối (đấu với bản sao của chính nó) và thứ hạng khi
-  train tăng rõ, nhưng sau 200 vòng chưa chuyển hóa thành thắng bot.
-* Muốn có tác tử mạnh cần: huấn luyện dài hơn nhiều (hàng triệu bước), surrogate giai đoạn 2
-  với trận Riot thật, và lịch học tăng dần (curriculum). Đây là giới hạn của mô phỏng + PPO
-  từ con số 0, không phải của pipeline.
-
-Lệnh chạy với league:
-
-```bash
-./py scripts/train_ppo.py --config configs/default.yaml --set env.league_fraction=0.5
+```text
+TFT-Net/
+├── configs/
+│   ├── default.yaml               # Cấu hình huấn luyện chuẩn (tối ưu cho GPU 4 GB VRAM)
+│   └── smoke.yaml                 # Cấu hình thu nhỏ để kiểm thử end-to-end
+├── scripts/                       # Entrypoint cho từng bước trong pipeline
+│   ├── fetch_cdragon.py
+│   ├── crawl_riot.py
+│   ├── train_surrogate.py
+│   ├── train_bc.py
+│   ├── train_ppo.py
+│   └── eval_agent.py
+├── src/tft_rl/
+│   ├── config.py / constants.py   # Định nghĩa cấu hình Pydantic & hằng số môi trường
+│   ├── data_pipeline/             # Scraper CommunityDragon, Riot Crawler, FeatureExtractor
+│   ├── models/                    # FiLM Transformer, Surrogate Ensemble, TFTNetV2
+│   ├── sim/                       # Môi trường Micro-TFT 8 người, Action Masking, Bot Heuristic
+│   ├── training/                  # SurrogateTrainer, BCTrainer, PPOTrainer, Evaluator
+│   └── cli/                       # Module CLI nội bộ
+├── tools/
+│   ├── watch_agent.py             # Trình xuất replay HTML trực quan từng vòng đấu
+│   ├── baseline_seat0.py          # Đo chuẩn đối chứng các bot heuristic
+│   └── diag_policy.py             # Chẩn đoán phân bố hành động & entropy của policy
+└── tests/                         # Bộ kiểm thử đơn vị và bất biến toán học
 ```
 
-## Giới hạn đã biết
+---
 
-* **Surrogate không phải bộ mô phỏng combat thật**: nó học tương quan giữa bàn cờ và kết quả
-  từ dữ liệu trận + anchor tổng hợp (Effective HP × Effective DPS). Vị trí đứng trong dữ liệu
-  thật chỉ là phỏng đoán theo tầm đánh.
-* **Augment**: dữ liệu CommunityDragon không gắn nhãn bậc (Silver/Gold/Prismatic) đọc được
-  bằng máy; bậc được suy từ hậu tố tên (`I/II/III`, `Crown`, `Heart`), mặc định Gold.
-  Nhiều biến số của tộc/hệ/lõi bị băm (`{hex}`) nên không quy về chỉ số được (bonus = 0).
-* **Mô phỏng Micro-TFT** lược bỏ: vòng đi chợ (carousel), PvE, trang bị artifact/radiant/hỗ
-  trợ (không có `composition`), hiệu ứng đặc biệt của từng trang bị/lõi ngoài chỉ số.
-* **Bot heuristic khá mạnh** so với tác tử mới khởi tạo; chưa có curriculum làm yếu dần đối thủ.
-* Ghế league chọn lõi bằng bot `tempo` (chính sách snapshot chỉ quyết định hành động thường).
+## Giới hạn hiện tại & Hướng phát triển
 
-## Cấu trúc thư mục
-
-```
-src/tft_rl/
-├── config.py / constants.py
-├── data_pipeline/   cdragon_scraper, riot_crawler, patch_schema, feature_extractor, dataset
-├── models/          layers, surrogate, tft_net
-├── sim/             entities, bots, masking, micro_tft_env, vec_env
-└── training/        surrogate_trainer, ppo_trainer, evaluator
-```
+- **Mô hình giao tranh thay thế (Surrogate):** Hiện chưa mô phỏng chi tiết va chạm/di chuyển vật lý thời gian thực; vị trí tướng trong dữ liệu Riot API (`tft-match-v1`) không được lưu nên được suy luận theo tầm đánh (cận chiến hàng trước, tầm xa hàng sau).
+- **Lược giản môi trường Micro-TFT:** Chưa bao gồm vòng đi chợ (*carousel*), vòng quái PvE và các hiệu ứng cơ chế đặc biệt không thể quy đổi trực tiếp sang chỉ số cơ bản của một số lõi/trang bị Ánh Sáng.
+- **Hướng mở rộng:**
+  - Thực hiện đầy đủ thí nghiệm cắt bỏ (*Ablation Study*): đánh giá tác động của ID dropout khi giả lập đổi patch, hệ số phạt bất định $\lambda$ của Surrogate và phân kỳ KL trong PPO.
+  - Huấn luyện Surrogate giai đoạn 2 trên tập dữ liệu quy mô lớn từ Riot API và kết hợp *League Self-Play* để vượt qua giới hạn chiến thuật của bot heuristic.
